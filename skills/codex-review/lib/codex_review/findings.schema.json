@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings", "checked"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["clean", "issues"], "description": "clean — замечаний нет или только P3" },
+    "summary": { "type": "string", "description": "2–4 предложения: что делает изменение и общая оценка" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "category", "title", "file", "line", "end_line", "body", "suggestion", "evidence", "confidence", "pre_existing"],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["P0", "P1", "P2", "P3"],
+            "description": "P0 — ломает прод, данные, деньги или безопасность; P1 — реальный баг; P2 — краевой случай, мусор, дубли; P3 — необязательная чистка или рефакторинг"
+          },
+          "category": {
+            "type": "string",
+            "enum": ["bug", "security", "data", "concurrency", "error-handling", "contract", "incomplete", "dead-code", "duplication", "simplification", "test", "performance", "other"]
+          },
+          "title": { "type": "string", "description": "суть проблемы одной фразой" },
+          "file": { "type": "string", "description": "путь от корня репозитория" },
+          "line": { "type": "integer", "description": "строка в новой версии файла" },
+          "end_line": { "type": "integer" },
+          "body": { "type": "string", "description": "что не так и при каком сценарии ломается" },
+          "suggestion": { "type": "string", "description": "как исправить" },
+          "evidence": { "type": "string", "description": "чем подтверждено: что запускал или читал; пусто, если не проверял" },
+          "confidence": { "type": "number", "description": "0–1: насколько уверен, что проблема реальная" },
+          "pre_existing": { "type": "boolean", "description": "true, если проблема была и до этого изменения" }
+        }
+      }
+    },
+    "checked": { "type": "array", "items": { "type": "string" }, "description": "что проверил и счёл верным, коротко" }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings", "checked"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["clean", "issues"], "description": "clean — замечаний нет или только незначительные P3" },
+    "summary": { "type": "string", "description": "2–3 предложения об архитектурной чистоте и дублях в изменении" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "category", "title", "file", "line", "end_line", "problem", "owner_path", "action", "suggestion", "evidence", "confidence", "pre_existing"],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["P1", "P2", "P3"],
+            "description": "P1 — крупный дубль механики или грубое нарушение границ/слоёв; P2 — заметный дубль, лишний защитный мусор, раздувание или мёртвый код; P3 — небольшое упрощение"
+          },
+          "category": {
+            "type": "string",
+            "enum": ["duplication", "simplification", "dead-code", "boundary-violation", "over-defensive"]
+          },
+          "title": { "type": "string", "description": "суть проблемы одной фразой" },
+          "file": { "type": "string", "description": "путь от корня репозитория" },
+          "line": { "type": "integer", "description": "строка в новой версии файла" },
+          "end_line": { "type": "integer" },
+          "problem": { "type": "string", "description": "что именно лишнее, раздуто, дублирует готовую механику или нарушает границы" },
+          "owner_path": { "type": "string", "description": "путь и символ существующего владельца в проекте (если duplication или boundary-violation), иначе пусто" },
+          "action": {
+            "type": "string",
+            "enum": ["delete", "merge_into_owner", "simplify", "extract_shared", "tighten_type"]
+          },
+          "suggestion": { "type": "string", "description": "конкретное упрощение или перенос к владельцу (без добавления лишних проверок)" },
+          "evidence": { "type": "string", "description": "что проверил в коде, владельцах или через rg" },
+          "confidence": { "type": "number", "description": "0–1: уверенность, что проблема реальная" },
+          "pre_existing": { "type": "boolean", "description": "true, если проблема была и до этого изменения" }
+        }
+      }
+    },
+    "checked": { "type": "array", "items": { "type": "string" }, "description": "какие области чистоты и владельцев проверил и счёл чистыми" }
+  }
+}
