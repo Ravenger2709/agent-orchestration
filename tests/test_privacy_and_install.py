@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMANDS = ("codex-agent", "codex-review", "claude-ask", "agy-agent")
 AGENTS = {
     ".claude/skills": "claude",
-    ".gemini/antigravity/skills": "agy",
+    ".gemini/config/skills": "agy",
     ".codex/skills": "codex",
     ".config/opencode/skills": None,
 }

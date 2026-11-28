@@ -40,7 +40,7 @@ The installer copies the code and templates to `~/.local/share/agent-orchestrati
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`--dry-run` prints destinations without writing anything. Set `--bin-dir DIR` or `BIN_DIR` to change the command directory, and `AGENT_ORCHESTRATION_HOME` to change the store. `--target-dir DIR` sets the Antigravity skills directory, for example `"$HOME/.gemini/config/skills"`. Use `--link` to run directly from a permanent checkout. Run the installer again to update.
+`--dry-run` prints destinations without writing anything. Set `--bin-dir DIR` or `BIN_DIR` to change the command directory, and `AGENT_ORCHESTRATION_HOME` to change the store. `--target-dir DIR` overrides the Antigravity skills directory (default: `~/.gemini/config/skills`). Use `--link` to run directly from a permanent checkout. Run the installer again to update.
 
 ## Enable orchestration rules
 
@@ -48,7 +48,7 @@ Add the contents of the relevant template to your global instructions. Edit them
 
 | Agent | Template | Global instructions |
 | --- | --- | --- |
-| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/GEMINI.md` |
+| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/config/rules/orchestration.md` (or `~/.gemini/GEMINI.md`) |
 | Claude Code | [rules/claude.md](rules/claude.md) | `~/.claude/CLAUDE.md` |
 | Codex | [rules/codex.md](rules/codex.md) | `~/.codex/AGENTS.md` |
 

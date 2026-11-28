@@ -46,7 +46,7 @@ if (( claude + antigravity + codex + opencode == 0 )); then
     antigravity=1
   else
     if [[ -d "$HOME/.claude" ]]; then claude=1; fi
-    if [[ -d "$HOME/.gemini/antigravity" ]]; then antigravity=1; fi
+    if [[ -d "$HOME/.gemini/antigravity" || -d "$HOME/.gemini/config" ]]; then antigravity=1; fi
     if [[ -d "$HOME/.codex" ]]; then codex=1; fi
     if [[ -d "$HOME/.config/opencode" ]]; then opencode=1; fi
   fi
@@ -67,7 +67,7 @@ absolute_dir() {
 
 store="$(absolute_dir "$store")"
 bin_dir="$(absolute_dir "$bin_dir")"
-target_dir="$(absolute_dir "${target_dir:-$HOME/.gemini/antigravity/skills}")"
+target_dir="$(absolute_dir "${target_dir:-$HOME/.gemini/config/skills}")"
 [[ -n "$store" && -n "$bin_dir" && -n "$target_dir" ]] || die "Use a subdirectory as the installation destination"
 [[ ! "$store" -ef "$source_dir" ]] || die "The store cannot be the checkout itself"
 case "$store/" in
@@ -154,7 +154,7 @@ if (( claude )); then
   install_skills 'Claude Code' "$HOME/.claude/skills" claude claude.md '~/.claude/CLAUDE.md'
 fi
 if (( antigravity )); then
-  install_skills 'Antigravity' "$target_dir" agy antigravity.md '~/.gemini/GEMINI.md'
+  install_skills 'Antigravity' "$target_dir" agy antigravity.md '~/.gemini/config/rules/orchestration.md (or ~/.gemini/GEMINI.md)'
 fi
 if (( codex )); then
   install_skills 'Codex' "$HOME/.codex/skills" codex codex.md '~/.codex/AGENTS.md'

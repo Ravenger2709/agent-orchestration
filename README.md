@@ -40,7 +40,7 @@ git clone https://github.com/kirillshsh/agent-orchestration && cd agent-orchestr
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`--dry-run` показывает пути без записи. `--bin-dir DIR` или `BIN_DIR` меняет каталог команд, `AGENT_ORCHESTRATION_HOME` меняет место хранения. `--target-dir DIR` задаёт каталог скиллов Antigravity, например `"$HOME/.gemini/config/skills"`. Для постоянного клона есть `--link`, который использует файлы на месте. Для обновления запусти установщик снова.
+`--dry-run` показывает пути без записи. `--bin-dir DIR` или `BIN_DIR` меняет каталог команд, `AGENT_ORCHESTRATION_HOME` меняет место хранения. `--target-dir DIR` переопределяет каталог скиллов Antigravity (по умолчанию `~/.gemini/config/skills`). Для постоянного клона есть `--link`, который использует файлы на месте. Для обновления запусти установщик снова.
 
 ## Подключение правил
 
@@ -48,7 +48,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 | Агент | Шаблон | Куда добавить |
 | --- | --- | --- |
-| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/GEMINI.md` |
+| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/config/rules/orchestration.md` (или `~/.gemini/GEMINI.md`) |
 | Claude Code | [rules/claude.md](rules/claude.md) | `~/.claude/CLAUDE.md` |
 | Codex | [rules/codex.md](rules/codex.md) | `~/.codex/AGENTS.md` |
 
