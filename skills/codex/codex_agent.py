@@ -35,12 +35,49 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "codex-review" / "lib"))
-from codex_review.common import (  # noqa: E402
-    CODEX_FALLBACKS,
-    EFFORTS,
-    codex_context_window,
-    resolve_codex_family,
-)
+try:
+    from codex_review.common import (  # noqa: E402
+        CODEX_FALLBACKS,
+        EFFORTS,
+        codex_context_window,
+        resolve_codex_family,
+    )
+except ModuleNotFoundError:
+    EFFORTS = ("low", "medium", "high", "xhigh", "max")
+    CODEX_FALLBACKS = {"terra": ("gpt-6.1-terra", 500_000), "sol": ("gpt-6.2-sol", 500_000), "astra": ("gpt-6.2-astra", 272_000)}
+
+    def _read_models(cache_path: Path | None = None) -> list[dict[str, Any]]:
+        path = cache_path or Path(os.environ.get("CODEX_MODELS_CACHE") or Path.home() / ".codex" / "models_cache.json")
+        try:
+            data = json.loads(path.expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        models = data.get("models") if isinstance(data, dict) else None
+        return [m for m in (models or []) if isinstance(m, dict) and isinstance(m.get("slug"), str) and m.get("visibility") != "hide"]
+
+    def codex_context_window(slug: str, cache_path: Path | None = None) -> int | None:
+        for m in _read_models(cache_path):
+            w = m.get("context_window")
+            if m["slug"] == slug and type(w) is int and w > 0:
+                return w
+        return dict(CODEX_FALLBACKS.values()).get(slug)
+
+    def resolve_codex_family(family: str, cache_path: Path | None = None) -> tuple[str, int | None]:
+        if override := os.environ.get(f"CODEX_{family.upper()}_MODEL"):
+            return override, codex_context_window(override, cache_path)
+        pat = re.compile(rf"gpt-(\d+)(?:\.(\d+))?(?:\.(\d+))?-{re.escape(family)}")
+        best = None
+        for m in _read_models(cache_path):
+            if match := pat.fullmatch(m["slug"]):
+                ver = tuple(int(p or 0) for p in match.groups())
+                prio = m.get("priority")
+                key = (*ver, -prio if type(prio) is int else float("-inf"))
+                if best is None or key > best[0]:
+                    best = key, m
+        if best is None:
+            return CODEX_FALLBACKS[family]
+        w = best[1].get("context_window")
+        return best[1]["slug"], (w if type(w) is int and w > 0 else None)
 
 FAMILY_EFFORTS = {"terra": "xhigh", "sol": "high", "astra": "high"}
 SERVICE_TIERS = {"standard": "default", "ultrafast": "ultrafast"}

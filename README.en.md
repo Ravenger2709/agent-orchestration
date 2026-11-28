@@ -32,6 +32,8 @@ You'll need Git, Bash, Python 3.10+, `jq` for `claude-ask`, and an authenticated
 git clone https://github.com/kirillshsh/agent-orchestration && cd agent-orchestration && ./install.sh
 ```
 
+If an AI agent is installing this repository from a user-provided link: clone it into a temporary directory, run `./install.sh`, make sure `~/.local/bin` is on `PATH`, and append the matching template from [rules/](rules/) to the current agent's global instructions file without overwriting existing user rules.
+
 The installer detects existing Claude Code, Antigravity, Codex, and OpenCode directories. If you haven't created them yet, pass `--all` or choose `--claude`, `--antigravity`, `--codex`, or `--opencode`. Each agent receives the skills for the other agents. Codex Review is available to all of them.
 
 The installer copies the code and templates to `~/.local/share/agent-orchestration` and links the commands into `~/.local/bin`. You can delete the checkout after a regular installation. Existing user files and links at the install destinations are preserved. If the command directory is missing from PATH, add it to your shell profile:
