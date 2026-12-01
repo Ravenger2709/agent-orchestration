@@ -35,6 +35,7 @@ cd agent-orchestration
 
 - `./install.sh --all` installs Skills for every host. Select any combination of `--cursor`, `--antigravity`, `--codex`, `--claude` and `--opencode`. With no flags, the installer detects existing host directories.
 - `./install.sh --all --dry-run` previews destinations. `--link` uses a permanent checkout in place. A regular install copies the package to `~/.local/share/agent-orchestration` and links commands into `~/.local/bin`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed.
+- If an IDE terminal omits the command directory from `PATH`, run `"$HOME/.local/bin/cursor-worker" --models`.
 - To update, run `git pull --ff-only` and rerun the installer with the selected flags. Preview removal with `./install.sh --uninstall --dry-run` and remove managed files with `./install.sh --uninstall`. The installer preserves personal Skills, existing user links, configuration, journals and subscription settings. It stops before overwriting local changes to an installed package.
 - Set `--bin-dir DIR` or `BIN_DIR` for a custom command directory, `AGENT_ORCHESTRATION_HOME` for a custom package store, and `--target-dir DIR` for an Antigravity Skills directory. Supply the same custom paths when upgrading a legacy installation so the installer can locate its links.
 

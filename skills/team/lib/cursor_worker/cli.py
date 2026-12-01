@@ -128,7 +128,12 @@ def valid_context(value):
 
 def executable():
     configured = os.environ.get("CURSOR_WORKER_CLI")
-    command = shutil.which(configured) if configured else shutil.which("cursor-agent") or shutil.which("agent")
+    if configured:
+        command = shutil.which(configured)
+    else:
+        user_bin = Path.home() / ".local" / "bin"
+        command = (shutil.which("cursor-agent") or shutil.which(str(user_bin / "cursor-agent"))
+                   or shutil.which("agent") or shutil.which(str(user_bin / "agent")))
     if not command:
         raise WorkerError("Cursor CLI was not found. Install the official Cursor Agent CLI.")
     return str(Path(command).absolute())

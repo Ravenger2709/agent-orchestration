@@ -287,6 +287,18 @@ class CursorWorkerTests(unittest.TestCase):
                 result = subprocess.run(command, capture_output=True, text=True, timeout=5)
                 self.assertNotEqual(result.returncode, 0)
 
+    def test_installed_cursor_cli_is_found_with_a_minimal_gui_path(self):
+        home = self.root / "desktop-home"
+        user_bin = home / ".local/bin"
+        user_bin.mkdir(parents=True)
+        shutil.copy2(MOCK, user_bin / "cursor-agent")
+        self.env.pop("CURSOR_WORKER_CLI")
+        self.env.update(HOME=str(home), PATH="/usr/bin:/bin")
+
+        result = self.worker("--models")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("grok-4.7-high", result.stdout)
+
     def test_api_key_mode_uses_cursor_environment_for_catalog_and_task(self):
         self.options(expect_key=True)
         self.config.write_text(json.dumps({"auth": "api-key"}))
