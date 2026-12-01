@@ -1,4 +1,5 @@
 {
+  "auth": "login",
   "max_parallel": 2,
   "max_attempts": 2,
   "timeout": 900,

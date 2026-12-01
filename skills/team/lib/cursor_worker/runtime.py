@@ -41,7 +41,10 @@ QUOTA = re.compile(
     r"|(?:weekly|monthly|included) usage|resource[_ ]exhausted",
     re.IGNORECASE,
 )
-AUTH = re.compile(r"unauthenticat|authentication required|not logged in|\b401\b", re.IGNORECASE)
+AUTH = re.compile(
+    r"unauthenticat|authentication required|not logged in|\b401\b|(?:invalid|expired|revoked) api key",
+    re.IGNORECASE,
+)
 PERMISSION = re.compile(r"not trusted|workspace trust|approval required|permission denied", re.IGNORECASE)
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 POLICY = {
@@ -84,7 +87,7 @@ def workspace_root(workspace):
     return next((p for p in (workspace, *workspace.parents) if (p / ".git").exists()), workspace)
 
 
-def child_env(config, data, mode, workspace):
+def child_env(config, data, mode, workspace, auth_source):
     # Keep the effective billing team and all user denials. Isolate writable
     # model preferences and ignore any permission grants from workspace config.
     native = Path(os.environ.get("CURSOR_CONFIG_DIR") or (
@@ -109,6 +112,11 @@ def child_env(config, data, mode, workspace):
         "CURSOR_DATA_DIR": str(data),
         "NO_COLOR": "1",
     })
+    if auth_source == "env":
+        api_key = os.environ.get("CURSOR_API_KEY", "")
+        if not api_key.strip():
+            raise WorkerError("API-key authentication requires CURSOR_API_KEY in this process environment.")
+        env["CURSOR_API_KEY"] = api_key
     deny = [*DENIES, *original_denials]
     for pattern in PROTECTED:
         deny.extend((f"Read({pattern})", f"Write({pattern})"))
@@ -232,9 +240,10 @@ class StopRun(Exception):
 
 
 class Status:
-    def __init__(self, log, expected_model, mode, unique_label, expected_session=None):
+    def __init__(self, log, expected_model, mode, unique_label, expected_session=None, *, auth_source="login"):
         self.log = log
         self.expected_model = expected_model
+        self.expected_auth = auth_source
         self.unique_label = unique_label
         self.allowed_tools = EDIT_LABELS if mode == "edit" else READ_LABELS
         self.expected_session = expected_session
@@ -303,7 +312,7 @@ class Status:
             self.failure = diagnostic(json.dumps(row)) or self.failure or "provider-error"
 
     def confirmed(self, model):
-        if self.auth != "login" or not isinstance(self.model, str):
+        if self.auth != self.expected_auth or not isinstance(self.model, str):
             return False
         return (self.model.casefold() in {model.id.casefold(), model.command_id.casefold()}
                 or self.unique_label and self.model.casefold() == model.label.casefold())

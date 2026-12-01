@@ -41,14 +41,17 @@ def main(args):
     config_path = Path(os.environ["CURSOR_CONFIG_DIR"]) / "cli-config.json"
     config = json.loads(config_path.read_text())
     assert os.environ["AGENT_ORCHESTRATION_WORKER"] == "1"
-    assert not any(key in os.environ for key in ("CURSOR_API_KEY", "GROK_BUILD_API_KEY",
-                                                 "CURSOR_API_ENDPOINT", "ANTHROPIC_API_KEY"))
+    assert not any(key in os.environ for key in ("GROK_BUILD_API_KEY", "CURSOR_API_ENDPOINT",
+                                                 "ANTHROPIC_API_KEY"))
+    using_key = options.get("expect_key", False)
+    assert os.environ.get("CURSOR_API_KEY") == ("FAKE_CURSOR_KEY" if using_key else None)
+    assert "--api-key" not in args
     assert not set(args).intersection({"--force", "--yolo", "--trust", "--approve-mcps"})
     assert {"--disable-project-configs", "--disable-auto-update"}.issubset(args)
     assert "Shell(*)" in config["permissions"]["deny"]
     if args[-1:] == ["models"]:
         if options.get("case") == "auth":
-            print("Authentication required", file=sys.stderr)
+            print("Authentication required " + os.environ.get("CURSOR_API_KEY", ""), file=sys.stderr)
             return 1
         print("\x1b[32mAvailable models\x1b[0m\n")
         for model, label in catalog.items():
@@ -79,8 +82,9 @@ def main(args):
     if task_case == "missing-result":
         return 0
 
+    reported_key = not using_key if task_case == "wrong-auth" else using_key
     send("system", "init", model="Auto" if task_case == "wrong-model" else catalog[model],
-         apiKeySource="env" if task_case == "wrong-auth" else "login")
+         apiKeySource="env" if reported_key else "login")
     if task_case == "timeout":
         child = subprocess.Popen([sys.executable, "-c", """
 import signal, sys, time

@@ -24,18 +24,19 @@ from .runtime import (
 
 DEFAULTS = Path(__file__).resolve().parents[2] / "cursor-worker.json"
 ROLES = ("architect", "developer", "researcher", "reviewer", "tester")
+AUTH_SOURCES = {"login": "login", "api-key": "env"}
 GUARD_FLAGS = ("--disable-project-configs", "--disable-auto-update")
 READ_TOOLS = ("read_tool_call", "glob_tool_call", "grep_tool_call", "ls_tool_call")
 EDIT_TOOLS = ("edit_tool_call",)
 LIMITS = {"max_parallel": 16, "max_attempts": 5, "timeout": 86400, "catalog_timeout": 300}
 MESSAGES = {
     "limit": "Cursor reported a usage, spending or rate limit. No automatic retry or account change.",
-    "authentication": "Cursor CLI requires a signed-in account. Run cursor-agent login.",
+    "authentication": "Cursor CLI could not authenticate using the selected method.",
     "permission": "Cursor CLI reported a workspace trust or permission error.",
     "provider-error": "Cursor emitted an error event.",
     "process-error": "Cursor CLI exited with an error.",
     "invalid-stream": "Cursor did not produce a valid successful terminal result for this session.",
-    "model-unconfirmed": "The Cursor session did not confirm the requested model and signed-in auth source.",
+    "model-unconfirmed": "The Cursor session did not confirm the requested model and authentication source.",
     "unexpected-tool": "Cursor emitted a tool outside the worker allowlist. The process was stopped.",
     "empty-answer": "Cursor returned no final answer.",
     "reported-blocked": "Cursor reported the task as blocked.",
@@ -50,6 +51,7 @@ TASK_MAX_BYTES = 400_000
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--models", action="store_true", help="list account variants; never start a model")
+    parser.add_argument("--auth", choices=AUTH_SOURCES, help="login or use CURSOR_API_KEY from the environment")
     parser.add_argument("-C", "--cwd", type=Path, help="existing workspace")
     parser.add_argument("--family", choices=FAMILIES)
     parser.add_argument("--model", help="exact ID from --models")
@@ -67,7 +69,7 @@ def arguments(argv):
     if args.models:
         if any((args.family, args.model, args.effort, args.speed, args.context, args.role, args.mode,
                 args.timeout is not None, args.attempts != 1, args.resume, args.file, args.prompt is not None)):
-            parser.error("--models accepts only a workspace, not a task or model options")
+            parser.error("--models accepts workspace and auth options only")
     elif bool(args.file) == bool(args.prompt):
         parser.error("provide either a task file or a nonempty prompt")
     if args.model is not None and not MODEL_ID.fullmatch(args.model):
@@ -91,13 +93,17 @@ def read_config():
 
     try:
         user = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(user, dict) or user.keys() - (LIMITS.keys() | {"profiles"}):
+        if not isinstance(user, dict) or user.keys() - (LIMITS.keys() | {"profiles", "auth"}):
             raise ValueError
         for key, maximum in LIMITS.items():
             value = user.get(key, config[key])
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError
             config[key] = value
+        auth = user.get("auth", config["auth"])
+        if not isinstance(auth, str) or auth not in AUTH_SOURCES:
+            raise ValueError
+        config["auth"] = auth
         profiles = user.get("profiles", {})
         if not isinstance(profiles, dict) or profiles.keys() - FAMILIES.keys():
             raise ValueError
@@ -179,7 +185,13 @@ def saved_run(runs, args):
     return info
 
 
-def available_models(cli, workspace, env, config):
+def authentication_message(auth_source):
+    if auth_source == "env":
+        return "Cursor CLI rejected API-key authentication. Check the Cursor Dashboard key and its CLI permission."
+    return "Cursor CLI requires a signed-in account. Run cursor-agent login."
+
+
+def available_models(cli, workspace, env, config, auth_source):
     lines = []
     error = None
     size = 0
@@ -200,7 +212,9 @@ def available_models(cli, workspace, env, config):
         raise WorkerError("Cursor CLI model catalog timed out; no model was started.") from None
     if rc:
         error = error or diagnostic("\n".join(lines))
-        raise WorkerError(MESSAGES.get(error, "Cursor CLI could not list models. Check login and CLI compatibility."))
+        if error == "authentication":
+            raise WorkerError(authentication_message(auth_source))
+        raise WorkerError(MESSAGES.get(error, "Cursor CLI could not list models. Check authentication and CLI compatibility."))
     return parse_catalog("\n".join(lines))
 
 
@@ -238,14 +252,17 @@ def execute(args, config, state, cli):
     locks = private_dir(state / "locks")
     data = private_dir(state / "cursor-data")
     parent = saved_run(runs, args)
+    auth_source = AUTH_SOURCES[args.auth or config["auth"]]
+    if parent and parent.get("auth_source", "login") != auth_source:
+        raise WorkerError("Resume must use the original authentication method.")
     workspace = Path(parent.get("workspace") or args.cwd or Path.cwd()).expanduser().resolve()
     if not workspace.is_dir():
         raise WorkerError("The workspace does not exist or is not a directory.")
 
     if args.models:
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=state) as directory:
-            env = child_env(Path(directory) / "config", data, "read", workspace)
-            for line in catalog_overview(available_models(cli, workspace, env, config)):
+            env = child_env(Path(directory) / "config", data, "read", workspace, auth_source)
+            for line in catalog_overview(available_models(cli, workspace, env, config, auth_source)):
                 print(line)
         return 0
 
@@ -274,8 +291,8 @@ def execute(args, config, state, cli):
                 [locks / f"session-{session}"], "This Cursor session is already running.",
             ))
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="config-", dir=state)))
-        env = child_env(directory / "cursor", data, mode, workspace)
-        catalog = available_models(cli, workspace, env, config)
+        env = child_env(directory / "cursor", data, mode, workspace, auth_source)
+        catalog = available_models(cli, workspace, env, config, auth_source)
         context = parent.get("context") if parent else args.context
         profile = config["profiles"][family]
         exact = parent.get("model") or args.model
@@ -291,11 +308,11 @@ def execute(args, config, state, cli):
         guard = directory / "guard-plugin"
         write_guard_plugin(guard)
         return launch(cli, env, runs, workspace, family, role, mode, model, unique_label, parent,
-                      guard, task, timeout, args.attempts)
+                      guard, task, timeout, args.attempts, auth_source=auth_source)
 
 
 def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, parent,
-           guard, task, timeout, attempts):
+           guard, task, timeout, attempts, *, auth_source):
     run_id = secrets.token_hex(16)
     proof = secrets.token_hex(8)
     run = private_dir(runs / run_id)
@@ -303,7 +320,7 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
         "run_id": run_id, "parent": parent.get("run_id"), "status": "running",
         "workspace": str(workspace), "family": family, "role": role, "mode": mode,
         "model": model.id, "effort": model.effort, "speed": model.speed, "context": model.context,
-        "session": None,
+        "session": None, "auth_source": auth_source,
     }
     write_json(run / "run.json", info)
     print(f"[cursor run {run_id}] {family} {model.id} · {role} · {mode}", file=sys.stderr, flush=True)
@@ -311,7 +328,7 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
     code = None
     with os.fdopen(private_open(run / "events.jsonl", os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w") as log:
         expected_session = parent.get("session")
-        progress = Status(log, model, mode, unique_label, expected_session)
+        progress = Status(log, model, mode, unique_label, expected_session, auth_source=auth_source)
         command = build_command(cli, workspace, model.command_id, mode, expected_session, guard)
         state = "runtime-error"
         try:
@@ -338,7 +355,10 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
         print(f"[cursor run {run_id}] Worker reported completion. Verify the answer, diff and tests.",
               file=sys.stderr)
         return 0
-    print(f"[cursor run {run_id}] {MESSAGES.get(state, 'Cursor task was interrupted.')}", file=sys.stderr)
+    message = authentication_message(auth_source) if state == "authentication" else MESSAGES.get(
+        state, "Cursor task was interrupted."
+    )
+    print(f"[cursor run {run_id}] {message}", file=sys.stderr)
     return code or EXIT_CODES.get(state, 1)
 
 

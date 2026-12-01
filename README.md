@@ -21,7 +21,7 @@
 | [codex-review](skills/codex-review/SKILL.md) | `codex-review` | OpenAI Codex, отдельный Claude Code по явному выбору |
 | [claude](skills/claude/SKILL.md) | `claude-ask` | Claude Code |
 
-Все Cursor Skills используют один `cursor-worker` и текущий вход браузерной авторизации **Cursor CLI**. OpenAI и Anthropic через Cursor расходуют доступный этому аккаунту пул или предоплаченный кредит Cursor согласно его плану. Подписки Codex и Claude Code применяются при использовании их самостоятельных CLI. OpenCode может быть главным агентом.
+Все Cursor Skills используют один `cursor-worker` и учётные данные **Cursor CLI**. OpenAI и Anthropic через Cursor расходуют доступный этому аккаунту пул или предоплаченный кредит Cursor согласно его плану. Подписки Codex и Claude Code применяются при использовании их самостоятельных CLI. OpenCode может быть главным агентом.
 
 ## Установка и обновление
 
@@ -76,6 +76,8 @@ cursor-worker -C /abs/project --family anthropic --role reviewer --mode read "П
 cursor-worker -C /abs/worktrees/task --family composer --role developer --mode edit "Исправь ошибку"
 cursor-worker --resume RUN_ID "Проверь граничный случай и уточни результат"
 ```
+
+Если ты используешь личный ключ из Cursor Dashboard, передай `CURSOR_API_KEY` через окружение. Для одного запуска укажи `cursor-worker --auth api-key --models`. Для делегирования из IDE задай `"auth": "api-key"` в конфигурации обёртки и запусти IDE из окружения, где экспортирован ключ. Для обычного браузерного входа действует `"auth": "login"`. Ключ передаётся только в окружении процесса Cursor CLI. Не записывай его в JSON профилей или текст задачи. [Аутентификация Cursor CLI](https://prod.cursor.com/docs/cli/reference/authentication)
 
 Первый headless запуск может потребовать, чтобы пользователь предварительно подтвердил доверие этому workspace в Cursor CLI. Обёртка использует собственный каталог данных. В обычном интерактивном терминале открой нужный workspace с тем же каталогом, проверь доверие и выйди из CLI без отправки задания.
 

@@ -196,6 +196,9 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertEqual(self.worker("--mode", "edit", "--role", "developer", "Fix").returncode, 0)
         first = self.runs()[0]
         run_id = first["run_id"]
+        # Older browser-authenticated reports predate the auth_source field.
+        first.pop("auth_source")
+        (self.state / "runs" / run_id / "run.json").write_text(json.dumps(first))
         result = self.worker("--resume", run_id, "Continue")
         self.assertEqual(result.returncode, 0, result.stderr)
         resumed = next(call for call in self.calls() if "--resume" in call["args"])
@@ -282,6 +285,50 @@ class CursorWorkerTests(unittest.TestCase):
                 self.assertFalse((output / "rules").exists())
                 result = subprocess.run(command, capture_output=True, text=True, timeout=5)
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_api_key_mode_uses_cursor_environment_for_catalog_and_task(self):
+        self.options(expect_key=True)
+        self.config.write_text(json.dumps({"auth": "api-key"}))
+        catalog = self.worker("--models")
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        result = self.worker("Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.runs()[0]["auth_source"], "env")
+        for path in (self.state / "runs").glob("*/*"):
+            self.assertNotIn("FAKE_CURSOR_KEY", path.read_text())
+        self.assertNotIn("FAKE_CURSOR_KEY", " ".join(self.calls()[0]["args"]))
+
+    def test_api_key_mode_requires_a_key_before_model_discovery(self):
+        self.env.pop("CURSOR_API_KEY")
+        result = self.worker("--auth", "api-key", "--models")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires CURSOR_API_KEY", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_api_key_errors_are_safe_and_do_not_fall_back_to_login(self):
+        self.options(expect_key=True, case="auth")
+        result = self.worker("--auth", "api-key", "--models")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rejected API-key authentication", result.stderr)
+        self.assertNotIn("FAKE_CURSOR_KEY", result.stderr)
+        self.assertFalse(self.calls())
+
+        self.options(expect_key=True, case="wrong-auth")
+        result = self.worker("--auth", "api-key", "Inspect code")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.runs()[0]["status"], "model-unconfirmed")
+        self.assertIsNone(self.runs()[0]["session"])
+
+    def test_resume_keeps_auth_method(self):
+        self.options(expect_key=True)
+        result = self.worker("--auth", "api-key", "Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run_id = self.runs()[0]["run_id"]
+        failure = self.worker("--resume", run_id, "Continue")
+        self.assertIn("original authentication method", failure.stderr)
+        result = self.worker("--auth", "api-key", "--resume", run_id, "Continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 2)
 
     def test_auth_failure_during_discovery_does_not_dispatch(self):
         self.options(case="auth")
