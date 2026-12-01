@@ -1,0 +1,32 @@
+{
+  "max_parallel": 2,
+  "max_attempts": 2,
+  "timeout": 900,
+  "catalog_timeout": 30,
+  "profiles": {
+    "grok": {
+      "base": "grok-4.7",
+      "effort": "high",
+      "speed": "standard"
+    },
+    "openai": {
+      "base": "gpt-5.6-luna",
+      "effort": "low",
+      "speed": "standard"
+    },
+    "anthropic": {
+      "base": "claude-haiku-5-5",
+      "effort": "low",
+      "speed": "standard"
+    },
+    "composer": {
+      "base": "composer-2.5",
+      "speed": "standard"
+    },
+    "google": {
+      "base": "gemini-3.8-flash",
+      "effort": "low",
+      "speed": "standard"
+    }
+  }
+}

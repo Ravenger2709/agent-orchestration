@@ -24,6 +24,9 @@ from codex_review import scope as scopes  # noqa: E402
 FAKE_CODEX = r"""#!/usr/bin/env python3
 import json, os, sys, time
 args = sys.argv[1:]
+assert os.environ["AGENT_ORCHESTRATION_WORKER"] == "1"
+assert ("-s" in args and args[args.index("-s") + 1] == "read-only") or 'sandbox_mode="read-only"' in args
+assert "--dangerously-bypass-approvals-and-sandbox" not in args
 prompt = sys.stdin.read()
 open(os.environ["FAKE_CODEX_PROMPT"], "w").write(prompt)
 print(json.dumps({"type": "thread.started", "thread_id": "thread-1"}), flush=True)
@@ -327,7 +330,7 @@ class RunTest(unittest.TestCase):
         self.assertTrue(receipt["resolved"])
         self.assertEqual(receipt["unresolved_blocking"], 0)
 
-    def test_two_pass_design_with_opus_and_fallback_and_validation(self) -> None:
+    def test_two_pass_design_with_explicit_opus_and_no_fallback(self) -> None:
         # Create a fake Opus ask.sh script that returns a valid design finding + one hallucinated file path.
         ask_script = Path(self.tmp, "fake_ask.sh")
         ask_script.write_text(
@@ -350,11 +353,12 @@ class RunTest(unittest.TestCase):
         big_code = "".join(f"def fn_{i}(x):\n    if x > {i}:\n        return x + {i}\n    return 0\n\n" for i in range(25))
         Path(self.repo, "shared/big_mod.py").write_text(big_code)
 
-        # Verify default Pass 2 uses Codex Sol (no automatic Opus), and explicit Opus works + falls back on failure.
+        # Explicit Opus uses one provider and reports failure.
         self.config_file.write_text(
             json.dumps({
                 "claude_ask_script": str(ask_script),
                 "design_min_lines": 20,
+                "design_opus_enabled": True,  # Upgraded configs no longer authorize invoking another provider.
                 "auto_deep_lines": 5000,
                 "auto_deep_risky_lines": 5000,
             })
@@ -379,17 +383,26 @@ class RunTest(unittest.TestCase):
             self.assertIn("shared/rate_limit.py", dup["body"])
             self.assertLessEqual(dup["line"], len(big_code.splitlines()))
 
-            # Fallback to Codex Sol design pass when explicit Opus fails.
             os.environ["FAKE_OPUS_FAIL"] = "1"
             try:
                 code, out = self.cli("run", "--fresh", "--design-model", "opus", "--files", "shared/big_mod.py")
-                self.assertEqual(code, 0, out)
+                self.assertEqual(code, 1, out)
                 record2 = review.worktree_runs(repo)[-1]
-                self.assertEqual(record2["design_model"], self.defaults["design_model"])
+                self.assertEqual(record2["design_model"], "opus")
+                self.assertIn("quota limit", out)
             finally:
                 os.environ.pop("FAKE_OPUS_FAIL", None)
         finally:
             self.config_file.unlink(missing_ok=True)
+
+    def test_worker_cannot_start_paid_review_commands(self) -> None:
+        with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATION_WORKER": "1"}):
+            for args in (("run",), ("ask", "follow-up"), ("bench", "run", "--configs", "terra:xhigh")):
+                with self.subTest(args=args):
+                    code, out = self.cli(*args)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn("delegation from an external worker is disabled", out)
+        self.assertFalse(Path(self.prompt_file).exists())
 
     def test_auto_deep_and_parallel_chunking(self) -> None:
         # Build 2 subsystems totaling > 80 lines: multi-chunk stays on xhigh automatically (`auto_deep_max_chunks=1`)

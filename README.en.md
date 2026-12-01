@@ -2,85 +2,127 @@
 
 # Agent Orchestration
 
-One agent owns the task and signs off on the result. Other agents find the cause of a bug, implement scoped changes, or independently review a diff through their CLIs. The main agent keeps the task context while the exploratory work and tool output stay in separate sessions. You can use each model where it does its best work and spread the load across usage limits.
+Global Skills for manual delegation across Antigravity, Cursor, Codex, Claude Code and OpenCode. For example, Gemini Neon in Antigravity can own a task while Grok via Cursor edits separate worktrees. Cursor and the other hosts can orchestrate the same team and call standalone CLIs.
 
-## Which model does what
+The main agent keeps the task context, assigns work, checks changes and accepts the result. External agents start only on the user's explicit instruction. The main agent ordinarily uses its own tools and available built-in subagents.
 
-| Model | Role |
-| --- | --- |
-| Gemini Neon (xhigh) | Orchestration in Antigravity and a second opinion on UX, product, or a decision |
-| Claude Opus | Orchestration in Claude Code, architecture advice, and new UI design and implementation |
-| GPT Terra (xhigh) | Code exploration and the first review pass for bugs and regressions |
-| GPT Sol (high) | Backend work, difficult bugs, and the second review pass for duplication, dead code, and boundary violations |
-| GPT Astra (high) | Difficult architecture, migrations, and issues that span multiple subsystems |
+## Skills and commands
 
-The wrappers pick up new model generations as they appear in the local Codex cache or Antigravity's model list. Claude Code resolves the `opus` alias itself. The listed effort levels cover routine delegation. Terra has a separate `max` mode for deep review.
-
-## What's included
-
-- [Codex](skills/codex/SKILL.md) — `codex-agent` for exploration and backend work, with live progress and resumable runs.
-- [Codex Review](skills/codex-review/SKILL.md) — `codex-review` for working changes, selected files, or commit history. It reviews in a separate project copy and stores findings and their resolutions.
-- [Claude Code](skills/claude/SKILL.md) — `claude-ask` for advice and explicitly requested edits. It switches between configured accounts on HTTP 429 or an exhausted quota.
-- [Antigravity](skills/agy/SKILL.md) — `agy-agent` for advice, investigation, and edits, with live progress, retries, and error reporting.
-- [Global instruction templates](rules/) help the main agent choose a worker, set scope, and verify the result.
-
-## Install
-
-You'll need Git, Bash, Python 3.10+, `jq` for `claude-ask`, and an authenticated `codex`, `claude`, or `agy` CLI for each wrapper you use.
-
-```sh
-git clone https://github.com/kirillshsh/agent-orchestration && cd agent-orchestration && ./install.sh
-```
-
-If an AI agent is installing this repository from a user-provided link: clone it into a temporary directory, run `./install.sh`, make sure `~/.local/bin` is on `PATH`, and append the matching template from [rules/](rules/) to the current agent's global instructions file without overwriting existing user rules.
-
-The installer detects existing Claude Code, Antigravity, Codex, and OpenCode directories. If you haven't created them yet, pass `--all` or choose `--claude`, `--antigravity`, `--codex`, or `--opencode`. Each agent receives the skills for the other agents. Codex Review is available to all of them.
-
-The installer copies the code and templates to `~/.local/share/agent-orchestration` and links the commands into `~/.local/bin`. You can delete the checkout after a regular installation. Existing user files and links at the install destinations are preserved. If the command directory is missing from PATH, add it to your shell profile:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-`--dry-run` prints destinations without writing anything. Set `--bin-dir DIR` or `BIN_DIR` to change the command directory, and `AGENT_ORCHESTRATION_HOME` to change the store. `--target-dir DIR` overrides the Antigravity skills directory (default: `~/.gemini/config/skills`). Use `--link` to run directly from a permanent checkout. Run the installer again to update.
-
-## Enable orchestration rules
-
-Add the contents of the relevant template to your global instructions. Edit them to fit your workflow.
-
-| Agent | Template | Global instructions |
+| Skill | CLI | Account and models |
 | --- | --- | --- |
-| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/config/rules/orchestration.md` (or `~/.gemini/GEMINI.md`) |
-| Claude Code | [rules/claude.md](rules/claude.md) | `~/.claude/CLAUDE.md` |
-| Codex | [rules/codex.md](rules/codex.md) | `~/.codex/AGENTS.md` |
+| [team](skills/team/SKILL.md) | Plans roles, isolates edits and verifies results | Products the user authorized |
+| [cursor-grok](skills/cursor-grok/SKILL.md) | `cursor-worker --family grok` | Cursor, Grok models |
+| [cursor-openai](skills/cursor-openai/SKILL.md) | `cursor-worker --family openai` | Cursor, OpenAI models |
+| [cursor-anthropic](skills/cursor-anthropic/SKILL.md) | `cursor-worker --family anthropic` | Cursor, Anthropic models |
+| [cursor-composer](skills/cursor-composer/SKILL.md) | `cursor-worker --family composer` | Cursor, Composer models |
+| [cursor-google](skills/cursor-google/SKILL.md) | `cursor-worker --family google` | Cursor, Google models |
+| [agy](skills/agy/SKILL.md) | `agy-agent` | Google Antigravity |
+| [codex](skills/codex/SKILL.md) | `codex-agent` | OpenAI Codex |
+| [codex-review](skills/codex-review/SKILL.md) | `codex-review` | OpenAI Codex, optionally standalone Claude Code by explicit selection |
+| [claude](skills/claude/SKILL.md) | `claude-ask` | Claude Code |
 
-## Run the commands and override models
+All five Cursor Skills share `cursor-worker` and use the signed-in **Cursor CLI** account. OpenAI and Anthropic models via Cursor draw from the usage pool or prepaid credits available on that Cursor plan. Standalone Codex and Claude Code use their own CLI accounts and subscriptions. OpenCode can host the main agent.
 
-```sh
-codex-agent -C /abs/project "Find where this error is dropped and cite the lines"
-codex-agent -C /abs/project --backend --effort high -f /tmp/task.md
-codex-agent --models
+## Install and update
 
-# From the project directory
-codex-review run --files src/api.py tests/test_api.py
-codex-review run --last 2 --deep
+Use Git, Bash and Python 3.10+ on a POSIX system, plus `jq` for `claude-ask`. Install and sign in to the CLIs you intend to use. `cursor-worker` requires Cursor CLI support for stream-json, sandboxing and tool controls. Its command line was checked against `2026.12.01-2cce722`.
 
-claude-ask --cwd /abs/project --model opus -f /tmp/question.md
-agy-agent -C /abs/project --advisor --family neon --effort xhigh -f /tmp/question.md
-agy-agent --models
+```bash
+git clone https://github.com/Ravenger2709/agent-orchestration.git
+cd agent-orchestration
+./install.sh --cursor --antigravity
 ```
 
-- For Codex, pin a family with `CODEX_TERRA_MODEL`, `CODEX_SOL_MODEL`, or `CODEX_ASTRA_MODEL`, or pass `codex-agent --model MODEL --effort LEVEL` for a single run. `CODEX_MODELS_CACHE` points to a different cache file.
-- For review, use `--model` and `--effort` for Pass 1 and `--design-model` for Pass 2. Set persistent `model`, `deep_model`, `design_model`, and effort levels in `~/.claude/codex-review/config.json`. Pass 2 normally runs on sufficiently large diffs. Use `--pass design` to run it on its own. `--no-context` leaves the current session's messages out of the prompt.
-- For Claude, use `CLAUDE_ASK_MODEL`, `CLAUDE_ASK_EFFORT`, `CLAUDE_ASK_DIRS` (colon-separated account directories), and `CLAUDE_ASK_BIN`. Use `--no-tools` for advice based on the context you provide.
-- For Antigravity, pass `--model MODEL` (or `AGY_MODEL`) or select a family with `--family neon|carbon|hydrogen` and a level with `--effort`. The available models are cached for one day.
+- `./install.sh --all` installs Skills for every host. Select any combination of `--cursor`, `--antigravity`, `--codex`, `--claude` and `--opencode`. With no flags, the installer detects existing host directories.
+- `./install.sh --all --dry-run` previews destinations. `--link` uses a permanent checkout in place. A regular install copies the package to `~/.local/share/agent-orchestration` and links commands into `~/.local/bin`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile if needed.
+- To update, run `git pull --ff-only` and rerun the installer with the selected flags. Preview removal with `./install.sh --uninstall --dry-run` and remove managed files with `./install.sh --uninstall`. The installer preserves personal Skills, existing user links, configuration, journals and subscription settings. It stops before overwriting local changes to an installed package.
+- Set `--bin-dir DIR` or `BIN_DIR` for a custom command directory, `AGENT_ORCHESTRATION_HOME` for a custom package store, and `--target-dir DIR` for an Antigravity Skills directory. Supply the same custom paths when upgrading a legacy installation so the installer can locate its links.
 
-The wrappers launch the CLIs with broad permissions. Specify which files workers can edit and check `git diff` afterwards. Set aside a separate working copy for risky tasks. `agy-agent --advisor` sets boundaries in the prompt. The review copy separates project changes while the reviewer process retains access to its environment.
+| Host | Global Skills directory |
+| --- | --- |
+| Cursor | [`~/.cursor/skills`](https://cursor.com/docs/skills), plus compatible directories when imports are enabled |
+| Antigravity | [`~/.gemini/config/skills`](https://antigravity.google/docs/skills) |
+| Codex | [`~/.agents/skills`](https://developers.openai.com/codex/skills), with existing `~/.codex/skills` supported for legacy installs |
+| Claude Code | [`~/.claude/skills`](https://code.claude.com/docs/en/skills) |
+| OpenCode | [`~/.config/opencode/skills`](https://opencode.ai/docs/skills) or a directory under `XDG_CONFIG_HOME` |
 
-Run the repository tests:
+When hosts are installed together, Cursor can discover links to the shared Skills through Claude/Codex imports. The installer removes its own redundant native Cursor links and preserves independent user Skills. Keep third-party Skills imports enabled in Cursor for this setup. A fresh standalone `--cursor` install without compatible Skills uses Cursor's native directory.
 
-```sh
+You can manually add the optional templates in [`rules/`](rules/) to global host instructions. They also require explicit delegation. Project-specific instruction or configuration files are unnecessary.
+
+### Optional native plugins
+
+Package a local plugin as an alternative to duplicating directly installed Skills. Each package includes Skills and the MIT license.
+
+```bash
+mkdir -p "$HOME/.cursor/plugins/local"
+python3 pack-plugin.py cursor "$HOME/.cursor/plugins/local/agent-orchestration"
+python3 pack-plugin.py antigravity /tmp/agent-orchestration-antigravity
+agy plugin validate /tmp/agent-orchestration-antigravity
+agy plugin install /tmp/agent-orchestration-antigravity
+```
+
+Reload the Cursor window after copying. Run commands using the path in the Skill or the installed commands in `~/.local/bin`. See native packaging and installation details. [Cursor](https://cursor.com/docs/reference/plugins), [Google Antigravity](https://antigravity.google/docs/build-plugins).
+
+## Cursor CLI and model selection
+
+```bash
+cursor-agent login
+cursor-worker --models
+
+cursor-worker -C /abs/project --family grok --effort high --speed standard -f /tmp/task.md
+cursor-worker -C /abs/project --family openai --model MODEL_ID --role researcher "Find the regression"
+cursor-worker -C /abs/project --family anthropic --role reviewer --mode read "Review this change"
+cursor-worker -C /abs/worktrees/task --family composer --role developer --mode edit "Fix the bug"
+cursor-worker --resume RUN_ID "Check the edge case and update the result"
+```
+
+The first headless run may require the user to confirm workspace trust in Cursor CLI. The wrapper uses a separate native data directory. Open the workspace interactively with the same directory, review the trust prompt and exit without sending a task.
+
+```bash
+CURSOR_DATA_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/cursor-worker/cursor-data" \
+  cursor-agent --mode ask --workspace /abs/project
+```
+
+Profiles pin generations and resolve only against the signed-in account's catalog. `--models` discovers new generations. Use an exact `--model` or edit the profile to adopt one. Missing, ambiguous or unconfirmed variants stop the run. For Composer 2.5 the wrapper passes the documented `[fast=false]` pin when its base ID is listed. Cursor CLI validates that pin. [Cursor CLI options](https://cursor.com/docs/cli/overview), [model parameters](https://cursor.com/docs/subagents).
+
+| Family | Default profile |
+| --- | --- |
+| Grok | Grok 4.7 High, Standard. Some plans only offer Medium |
+| OpenAI | GPT-5.6 Luna Low, Standard |
+| Anthropic | Claude Haiku 5.5 Low, Standard. Some accounts need to enable it in Cursor |
+| Composer | Composer 2.5 Standard |
+| Google | Gemini 3.8 Flash Low, Standard. Flash is the model name |
+
+Availability depends on the plan, team, region and CLI version. [Cursor models and pricing](https://cursor.com/docs/models-and-pricing), [Grok 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7).
+
+The user configuration is `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-worker.json`. Set `CURSOR_WORKER_CONFIG` to override the location. Start with the [profile file](skills/team/cursor-worker.json). Each overridden family defines a `base` generation or exact `model` and optional `effort`, `speed` (Standard) and `context`. Other families inherit bundled profiles. The wrapper matches `--effort`, `--speed` and `--context` to advertised variants. Fast requires an explicit `--speed fast`. Choose a context size explicitly in the profile or command to request an extended context. Auto and Max Mode are blocked.
+
+Set `--role` to `architect`, `developer`, `researcher`, `reviewer` or `tester`. The default `read` mode uses native Ask. Use `--mode edit` to enable file edits. `-C` sets the working directory, `-f` accepts a UTF-8 task file, and `--timeout` sets a deadline in seconds. Defaults are `max_parallel=2`, `timeout=900`, `catalog_timeout=30` and `max_attempts=2`. `--attempts` defaults to 1 and limits retries for local process spawn failures. A dispatched model request is never retried by the wrapper.
+
+## Manual teams, resume and verification
+
+In any supported host, say “Use two Groks”, “Use Grok for implementation and Claude for review”, “Use two OpenAI models through Cursor”, “Ask Codex to find the bug” or “Work without external agents”.
+
+The [team Skill](skills/team/SKILL.md) covers decomposition, roles, concurrent work, Git worktrees, follow-ups, independent review, integration and testing. An authorization for one model family does not cover the others. Give parallel editors separate worktrees. The wrapper enforces its slot limit across Cursor workers sharing a state directory. The main agent counts and budgets the processes in a mixed-provider team.
+
+A run prints its RUN_ID, live response and tool names without tool arguments. The local RUN_ID maps the report to a native session ID. `--resume` verifies that the same variant remains available and reuses the workspace, role and mode. Success requires a terminal provider result, confirmed model and session, and an explicit completion line from the worker. The main agent still checks the answer, diff and tests.
+
+The upstream provider commands remain available. [Codex](skills/codex/SKILL.md) defaults to read-only and uses `--backend` for workspace edits. [Codex Review](skills/codex-review/SKILL.md) checks diffs in a separate copy. [Antigravity](skills/agy/SKILL.md) provides native planning via `--advisor`. [Claude Code](skills/claude/SKILL.md) uses one selected account and stops on quota errors.
+
+## Safety and spending
+
+- The wrappers use native permission checks. Cursor worker uses a sandbox, private config, shell and MCP denials, an allowed file-tool list and a scoped hook to block nested subagents. Workers must avoid pushes, merges, deployment, production and account changes. The main agent runs tests. An inherited environment marker blocks nested wrapper invocations. Use trusted workspaces because native project hooks, access and provider behavior depend on the CLI version and configuration.
+- `run.json` and `events.jsonl` live under `${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/cursor-worker/runs/<RUN_ID>/`. They record metadata and event types. Tasks, answers, raw streams, stderr and tool payloads are omitted. Native Cursor keeps separate transcripts under the private `cursor-data` directory, and live answers appear in the terminal. Keep secrets out of prompts and avoid saving live output unnecessarily.
+- Client-side tier checks and worker limits do not set a billing limit. For a legacy Cursor plan, open the dashboard and select **Spending → On-Demand Usage → Monthly Limit → Disabled**, then save. For a plan with additional credits, open **Billing → Additional usage credits**, disable **Auto Top-up** and check the available monthly limit. The wrapper stops on quota errors. [Spending dashboard](https://cursor.com/dashboard/spending), [Cursor spend limits](https://prod.cursor.com/help/account-and-billing/spend-limits).
+
+## Tests and upstream
+
+```bash
 python3 -m unittest discover -s tests -v
+bash -n install.sh
 ```
 
-[MIT License](LICENSE)
+The suite uses mock CLIs and temporary workspaces. Use `cursor-worker --models` to check authentication and the live catalog without making a model request.
+
+The fork preserves upstream history and the [MIT license](LICENSE). Add the [upstream remote](https://github.com/kirillshsh/agent-orchestration) in a new clone with `git remote add upstream https://github.com/kirillshsh/agent-orchestration.git`, then use `git fetch upstream` to retrieve changes.

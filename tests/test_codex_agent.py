@@ -21,6 +21,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "codex" / "codex_agent
 FAKE = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 args = sys.argv[1:]
+assert os.environ["AGENT_ORCHESTRATION_WORKER"] == "1"
 prompt = sys.stdin.read()
 log = os.environ["FAKE_LOG"]
 with open(log, "a") as fh:
@@ -160,7 +161,7 @@ class CodexAgentTest(unittest.TestCase):
         override.start()
         self.addCleanup(override.stop)
 
-    def test_explore_has_full_access_and_is_isolated(self):
+    def test_explore_uses_read_only_sandbox(self):
         env = self.env
         repo = self.repo
         result = run(env, "-C", str(repo), "где handler?")
@@ -168,15 +169,15 @@ class CodexAgentTest(unittest.TestCase):
         call = calls(env)[0]
         argv = call["argv"]
         assert argv[:2] == ["exec", "--ignore-user-config"]
-        assert "--dangerously-bypass-approvals-and-sandbox" in argv and not any("sandbox_mode" in a for a in argv)
+        assert "--dangerously-bypass-approvals-and-sandbox" not in argv and 'sandbox_mode="read-only"' in argv
         assert argv[argv.index("-m") + 1] == "gpt-6.1-terra"
-        assert 'model_reasoning_effort="xhigh"' in argv and not any("web_search" in a for a in argv)
+        assert 'model_reasoning_effort="xhigh"' in argv and 'web_search="disabled"' in argv
         assert 'service_tier="default"' in argv
         assert "multi_agent" in argv and "hooks" in argv and argv[-1] == "-"
         assert Path(call["cwd"]).resolve() == repo.resolve() and argv[argv.index("-C") + 1] == str(repo)
         assert "субагент-разведчик" in call["prompt"] and call["prompt"].rstrip().endswith("где handler?")
         out = result.stdout
-        assert "codex gpt-6.1-terra · xhigh · explore · полный доступ" in out and "правки Codex" not in out
+        assert "codex gpt-6.1-terra · xhigh · explore · read-only" in out and "правки Codex" not in out
         assert "$ rg -n x ." in out and "✗ exit 1" in out
         assert "» Сначала найду код." in out and "… Checking the flow" in out
         assert "■ OK" in out and "12k in (8k кэш) · 900 out" in out
@@ -237,10 +238,11 @@ class CodexAgentTest(unittest.TestCase):
         result = run(env, "-C", str(repo), "--backend", "--name", "be", "сделай api", mode="edit")
         assert result.returncode == 0, result.stdout + result.stderr
         argv = calls(env)[0]["argv"]
-        assert "--dangerously-bypass-approvals-and-sandbox" in argv
+        assert "--dangerously-bypass-approvals-and-sandbox" not in argv and 'sandbox_mode="workspace-write"' in argv
+        assert "sandbox_workspace_write.network_access=false" in argv
         assert "субагент, который делает бэкенд" in calls(env)[0]["prompt"]
         out = result.stdout
-        assert "backend · полный доступ" in out and "← api.py" in out
+        assert "backend · workspace-write" in out and "← api.py" in out
         assert "правки Codex: api.py\n" in out
         assert "ещё изменилось за время запуска" in out and out.rstrip().count("notes.txt") == 1
         assert "dirty.py" not in out  # был грязным до запуска и не менялся
@@ -304,7 +306,7 @@ class CodexAgentTest(unittest.TestCase):
         call = calls(env)[1]
         argv = call["argv"]
         assert argv[:3] == ["exec", "resume", "thread-1"] and "-C" not in argv
-        assert "--dangerously-bypass-approvals-and-sandbox" in argv and Path(call["cwd"]).resolve() == repo.resolve()
+        assert 'sandbox_mode="workspace-write"' in argv and Path(call["cwd"]).resolve() == repo.resolve()
         assert "субагент, который делает бэкенд" in call["prompt"]
         assert call["prompt"].startswith("Продолжение той же задачи") and "## Уточнение" in call["prompt"]
         assert f"продолжение {first}" in result.stdout
@@ -314,6 +316,7 @@ class CodexAgentTest(unittest.TestCase):
         second = next(m["id"] for m in runs(env) if m["parent"] == first)
         assert run(env, "--resume", second, "ещё вопрос").returncode == 0
         assert "субагент-разведчик" in calls(env)[2]["prompt"]
+        assert 'sandbox_mode="read-only"' in calls(env)[2]["argv"]
         assert calls(env)[2]["argv"][calls(env)[2]["argv"].index("-m") + 1] == "gpt-6.2-sol"
         assert run(env, "--resume", first, "--backend", "--astra", "сложная правка").returncode == 0
         assert calls(env)[3]["argv"][calls(env)[3]["argv"].index("-m") + 1] == "gpt-6.2-astra"
@@ -341,7 +344,7 @@ class CodexAgentTest(unittest.TestCase):
     def test_busy_slots_wait_and_start_fresh(self):
         env = self.env
         repo = self.repo
-        result = run({**env, "CODEX_AGENT_BUSY_PAUSE": "0.05,0.1"}, "-C", str(repo), "x", mode="busy")
+        result = run({**env, "CODEX_AGENT_BUSY_PAUSE": "0.05,0.1"}, "-C", str(repo), "--busy-wait", "1", "x", mode="busy")
         assert result.returncode == 0 and "■ OK" in result.stdout
         assert result.stdout.count("⏳ 429") == 2
         sent = calls(env)
@@ -350,12 +353,29 @@ class CodexAgentTest(unittest.TestCase):
     def test_busy_midway_resumes_the_same_thread(self):
         env = self.env
         repo = self.repo
-        result = run({**env, "CODEX_AGENT_BUSY_PAUSE": "0.05,0.1"}, "-C", str(repo), "--speed", "ultrafast", "x", mode="busy_midway")
+        result = run(
+            {**env, "CODEX_AGENT_BUSY_PAUSE": "0.05,0.1"}, "-C", str(repo),
+            "--busy-wait", "1", "--speed", "ultrafast", "x", mode="busy_midway",
+        )
         assert result.returncode == 0
         last = calls(env)[-1]
         assert last["argv"][:4] == ["exec", "resume", "thread-1", "--ignore-user-config"]
         assert all('service_tier="ultrafast"' in call["argv"] for call in calls(env))
         assert "Продолжи ту же задачу" in last["prompt"]
+
+    def test_busy_retries_are_opt_in_and_count_is_bounded(self):
+        env = {**self.env, "CODEX_AGENT_BUSY_PAUSE": "0.02,0.03"}
+        result = run(env, "-C", str(self.repo), "x", mode="busy_forever")
+        assert result.returncode == 1 and len(calls(env)) == 1
+        result = run(env, "-C", str(self.repo), "--busy-wait", "240", "x", mode="busy_forever")
+        assert result.returncode == 1 and "после 2 повторов" in result.stdout
+        assert len(calls(env)) == 4
+
+    def test_worker_cannot_launch_codex(self):
+        env = {**self.env, "AGENT_ORCHESTRATION_WORKER": "1"}
+        result = run(env, "-C", str(self.repo), "x")
+        assert result.returncode == 2 and "delegation from an external worker is disabled" in result.stderr
+        assert not Path(env["FAKE_LOG"]).exists()
 
     def test_busy_gives_up_after_wait_budget(self):
         env = self.env
@@ -375,7 +395,7 @@ class CodexAgentTest(unittest.TestCase):
     def test_transient_429_does_not_mask_fatal_error(self):
         env = self.env
         repo = self.repo
-        result = run(env, "-C", str(repo), "x", mode="busy_then_auth")
+        result = run(env, "-C", str(repo), "--busy-wait", "1", "x", mode="busy_then_auth")
         assert result.returncode == 1 and "⏳ 429" not in result.stdout
         assert len(calls(env)) == 1
 
@@ -400,7 +420,7 @@ class CodexAgentTest(unittest.TestCase):
         repo = self.repo
         busy_env = {**env, "CODEX_AGENT_BUSY_PAUSE": "0.15,0.2", "FAKE_BUSY_DELAY": "0.15"}
         started = time.time()
-        result = run(busy_env, "-C", str(repo), "--timeout", "0.005", "x", mode="busy_forever")
+        result = run(busy_env, "-C", str(repo), "--busy-wait", "1", "--timeout", "0.005", "x", mode="busy_forever")
         assert result.returncode == 124 and "■ TIMEOUT" in result.stdout
         assert time.time() - started < 5
 

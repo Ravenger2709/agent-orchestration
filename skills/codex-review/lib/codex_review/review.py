@@ -313,15 +313,15 @@ def should_run_design(
     *,
     pass_mode: str = "both",
     previous: dict[str, Any] | None = None,
-) -> tuple[bool, bool, str]:
-    """Returns `(run_design, use_opus, reason)` for Pass 2 (architecture, duplication & cleanliness)."""
+) -> tuple[bool, str]:
+    """Returns `(run_design, reason)` for Pass 2 (architecture, duplication & cleanliness)."""
     if pass_mode == "bugs":
-        return False, False, ""
+        return False, ""
     if pass_mode != "design" and not config.get("design_enabled", True):
-        return False, False, ""
+        return False, ""
     code_paths = [p for p in reviewable(scope.paths) if kind_of(p) == "code"]
     if not code_paths:
-        return False, False, ""
+        return False, ""
 
     min_lines = int(config.get("design_min_lines", 150))
     if previous is not None and pass_mode != "design":
@@ -329,41 +329,20 @@ def should_run_design(
         prev_target = str(previous.get("target") or "")
         prev_round = int(previous.get("round") or 1)
         if prev_round >= 2 or not prev_target or scope.picked or not git_ok(repo.root, "rev-parse", "--verify", "--quiet", f"{prev_target}^{{tree}}"):
-            return False, False, ""
+            return False, ""
         rows = numstat(repo, prev_target, scope.target, code_paths)
         non_test_lines = sum(a + d for _, a, d, binary in rows if not binary)
         if non_test_lines < min_lines:
-            return False, False, ""
+            return False, ""
         reason_tail = f"+{non_test_lines} новых строк кода после раунда 1"
     else:
         rows = numstat(repo, scope.base, scope.target, code_paths) if not scope.picked else []
         non_test_lines = sum(a + d for _, a, d, binary in rows if not binary) if rows else round(assessment.lines)
         if pass_mode != "design" and non_test_lines < min_lines:
-            return False, False, ""
+            return False, ""
         reason_tail = f"{non_test_lines} строк кода"
 
-    # Decide whether to escalate Pass 2 to cross-model Claude Opus.
-    opus_enabled = bool(config.get("design_opus_enabled", False)) and os.environ.get("CODEX_REVIEW_DISABLE_OPUS") != "1"
-    ask_script = claude_ask_path(config)
-    if not opus_enabled or ask_script is None:
-        return True, False, f"чистота/дубли ({reason_tail})"
-
-    opus_min_lines = int(config.get("design_opus_min_lines", 300))
-    opus_new_file_lines = int(config.get("design_opus_new_file_lines", 150))
-    shared_prefixes = tuple(config.get("design_opus_shared_prefixes") or ())
-
-    shared_hit = next((p for p in code_paths if any(p == pref or p.startswith(pref) for pref in shared_prefixes)), None)
-    if shared_hit:
-        return True, True, f"общий слой ({shared_hit})"
-    if non_test_lines >= opus_min_lines:
-        return True, True, f"крупный дифф ({non_test_lines} строк кода)"
-
-    # Check if any newly added non-test code file exceeds opus_new_file_lines.
-    if not scope.picked and rows:
-        for path, added, deleted, binary in rows:
-            if not binary and deleted == 0 and added >= opus_new_file_lines and not git_ok(repo.root, "cat-file", "-e", f"{scope.base}:{path}"):
-                return True, True, f"новый файл {path} (+{added} строк)"
-    return True, False, f"чистота/дубли ({reason_tail})"
+    return True, f"чистота/дубли ({reason_tail})"
 
 
 # Preparation -----------------------------------------------------------------------------------------------------
@@ -525,8 +504,10 @@ def codex_command(
         "codex", "exec",
         "--skip-git-repo-check",
         "-C", record["workspace"],
-        "-s", "danger-full-access",
+        "-s", "read-only",
         "-c", 'approval_policy="never"',
+        "-c", 'web_search="disabled"',
+        "-c", "mcp_servers={}",
         "-m", chosen_model,
         "-c", f'model_reasoning_effort="{chosen_effort}"',
         "--json",
@@ -534,7 +515,7 @@ def codex_command(
         "-o", str(result_path),
     ]  # fmt: skip
     if config.get("codex_profile", "isolated") == "isolated":
-        command[2:2] = ["--ignore-user-config", "--ignore-rules"]
+        command.insert(2, "--ignore-user-config")
         window = config["context_windows"].get(chosen_model)
         if window is None:
             window = codex_context_window(chosen_model)
@@ -543,8 +524,8 @@ def codex_command(
             elif window is None or window >= 500_000:
                 window = config.get("context_window", 750_000)
         command += ["-c", f"model_context_window={int(window)}"]
-        for feature in CODEX_DISABLED_FEATURES:
-            command += ["--disable", feature]
+    for feature in CODEX_DISABLED_FEATURES:
+        command += ["--disable", feature]
     else:
         command += ["-c", "notify=[]"]
     return [*command, "-"]
@@ -695,7 +676,7 @@ def run_codex(
     events_path = folder / f"events{suffix}.jsonl"
     stderr_path = folder / f"stderr{suffix}.log"
     command = codex_command(record, config, result_path, model=model, effort=effort, schema_path=schema_path)
-    env = git_env({"CODEX_REVIEW_RUN": record["id"]})
+    env = git_env({"CODEX_REVIEW_RUN": record["id"], "AGENT_ORCHESTRATION_WORKER": "1"})
     local_usage: dict[str, Any] | None = None
     with events_path.open("w") as events, stderr_path.open("w") as stderr:
         process = subprocess.Popen(
@@ -798,7 +779,10 @@ def run_claude_design(
     prompt_file.write_text(full_prompt)
     model = model_override or str(config.get("design_opus_model") or "opus")
     effort = str(config.get("design_opus_effort") or "high")
-    command = ["bash", str(ask_script), "--cwd", record["workspace"], "--model", model, "--effort", effort, "-f", str(prompt_file)]
+    command = [
+        "bash", str(ask_script), "--cwd", record["workspace"], "--read-only",
+        "--model", model, "--effort", effort, "-f", str(prompt_file),
+    ]
     live.note(f"Opus ({model} {effort}) проверяет архитектуру и дубли")
     env = git_env({"CODEX_REVIEW_RUN": record["id"]})
     stderr_path = folder / "design-opus.stderr.log"
@@ -1125,22 +1109,19 @@ def execute(
     prune(float(config["keep_days"]))
     run_id = run_id or new_id()
     folder = run_dir(run_id)
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_bugs = pass_mode in ("both", "bugs")
-    run_design, use_opus, design_reason = should_run_design(
+    run_design, design_reason = should_run_design(
         repo, scope, assessment, config, pass_mode=pass_mode, previous=previous
     )
     design_model = str(config.get("design_model") or resolve_codex_family("sol")[0])
     requested_model = design_model_override or design_model
-    opus_model = str(config.get("design_opus_model") or "opus")
-    if requested_model == "opus" or requested_model.startswith("claude"):
-        opus_model = requested_model
-        if design_model == "opus" or design_model.startswith("claude"):
-            design_model = resolve_codex_family("sol")[0]
-        use_opus = True
-    elif design_model_override:
-        design_model = design_model_override
-        use_opus = False
+    use_opus = requested_model == "opus" or requested_model.startswith("claude")
+    if run_design and use_opus and (not design_model_override or os.environ.get("CODEX_REVIEW_DISABLE_OPUS") == "1"):
+        raise ReviewError("для прохода через Claude Code нужен явный --design-model и разрешение пользователя", 2)
+    opus_model = str(config.get("design_opus_model") or "opus") if requested_model == "opus" else requested_model
+    if not use_opus:
+        design_model = requested_model
     chunks = (
         planned_chunks
         if planned_chunks is not None
@@ -1258,9 +1239,7 @@ def execute(
         def run_design_job() -> tuple[dict[str, Any] | None, float | None, str, str]:
             if use_opus:
                 res, cost, err = run_claude_design(record, design_prompt, config, live, folder, model_override=opus_model)
-                if res is not None:
-                    return res, cost, opus_model, ""
-                live.note(f"Claude недоступен ({err[:80]}), проход чистоты идёт на Codex")
+                return res, cost, opus_model, err
             d_effort = str(config.get("design_effort") or "high")
             code, res, usage, err = run_codex(
                 record,
@@ -1302,7 +1281,7 @@ def execute(
                     has_cost = True
                 if d_res is not None:
                     normalized_parts.append(normalize(d_res, workspace=workspace_path, valid_paths=valid_paths, source_pass="design"))
-                elif not run_bugs:
+                elif not run_bugs or use_opus:
                     bug_errors.append(d_err or "design pass failed")
                 else:
                     live.note(f"⚠ проход чистоты пропущен: {d_err[:120]}")

@@ -37,7 +37,8 @@ BRIEF = PACKAGE / "bench_judge.md"
 # an empty one costs only the check. A task's quality is (worth − cost) / the worth of all its real problems.
 WEIGHT = {"high": 4, "medium": 2, "low": 1}
 PENALTY = {"false": 1.0, "noise": 0.5}
-TRANSIENT = ("capacity", "overloaded", "try again", "rate limit", "429", "503", "stream disconnected")
+TRANSIENT = ("capacity", "overloaded", "503", "stream disconnected")
+QUOTA = ("rate limit", "429", "usage limit", "quota", "billing", "out of credits")
 TRIES = 4
 PAUSE = 45.0
 LINES = (60, 1500)  # meaningful changed lines of a task: smaller ones say little, larger ones run too long
@@ -177,7 +178,8 @@ def run_one(task: str, model: str, effort: str, config: dict[str, Any]) -> None:
         summary = attempt(task, meta, model, effort, config)
         # Codex reports no usage for a turn that failed, so a failed try costs what it reported: usually nothing.
         spent += summary.get("cost_usd") or 0.0
-        transient = any(word in str(summary.get("error") or "").lower() for word in TRANSIENT)
+        error = str(summary.get("error") or "").lower()
+        transient = any(word in error for word in TRANSIENT) and not any(word in error for word in QUOTA)
         if summary["status"] == "done" or not transient or tries == TRIES:
             break
         time.sleep(PAUSE)

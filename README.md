@@ -2,85 +2,127 @@
 
 # Agent Orchestration
 
-Один агент ведёт задачу и принимает результат. Остальные через CLI ищут причину бага, берут отдельные правки или независимо ревьюят дифф. Главный агент сохраняет контекст задачи, а черновая работа и вывод инструментов остаются в отдельных сессиях. Так проще использовать сильные стороны каждой модели и распределять расход лимитов.
+Глобальные Skills для ручного делегирования между Antigravity, Cursor, Codex, Claude Code и OpenCode. Например, Gemini Neon в Antigravity ведёт задачу, а Grok через Cursor выполняет правки в отдельных worktree. Cursor и другие хосты могут оркестрировать эту же команду и обращаться к самостоятельным CLI.
 
-## Кому что отдавать
+Главный агент сохраняет контекст, выдаёт задания, проверяет изменения и принимает результат. Внешний агент запускается только по явной команде пользователя. Обычная работа продолжается силами главного агента и доступных ему встроенных субагентов.
 
-| Модель | Роль |
-| --- | --- |
-| Gemini Neon (xhigh) | Оркестратор в Antigravity, второй взгляд на UX, продукт и решения |
-| Claude Opus | Оркестратор в Claude Code, совет по архитектуре, дизайн и новый UI с нуля |
-| GPT Terra (xhigh) | Разведка по коду и первый проход ревью на баги и регрессии |
-| GPT Sol (high) | Бэкенд, тяжёлые баги и второй проход ревью на дубли, мёртвый код и нарушения границ |
-| GPT Astra (high) | Сложная архитектура, миграции и случаи, где переплетаются несколько подсистем |
+## Skills и команды
 
-Обёртки подхватывают новые поколения семейств, когда они появляются в локальном кэше Codex или списке моделей Antigravity. Claude Code сам разрешает алиас `opus`. Для обычных задач хватит указанного effort. У Terra есть отдельный режим `max` для глубокого ревью.
-
-## Что внутри
-
-- [Codex](skills/codex/SKILL.md) — `codex-agent` для разведки и бэкенда с живым выводом и продолжением сессии.
-- [Codex Review](skills/codex-review/SKILL.md) — `codex-review` для ревью рабочего дерева, файлов или истории. Проверяет в отдельной копии проекта и хранит находки и решения по ним.
-- [Claude Code](skills/claude/SKILL.md) — `claude-ask` для совета и правок по явной задаче. Переключает настроенные аккаунты при 429 или исчерпании лимита.
-- [Antigravity](skills/agy/SKILL.md) — `agy-agent` для совета, разведки и правок. Показывает ход работы, повторы и ошибки.
-- [Шаблоны глобальных правил](rules/) помогают главному агенту выбрать исполнителя, задать рамки и проверить результат.
-
-## Установка
-
-Нужны Git, Bash, Python 3.10+, `jq` для `claude-ask` и авторизованные `codex`, `claude` и `agy` для тех обёрток, которыми будешь пользоваться.
-
-```sh
-git clone https://github.com/kirillshsh/agent-orchestration && cd agent-orchestration && ./install.sh
-```
-
-Если установку выполняет ИИ-агент по ссылке от пользователя: склонируй репозиторий во временный каталог, запусти `./install.sh`, убедись, что `~/.local/bin` есть в `PATH`, и допиши подходящий шаблон из [rules/](rules/) в глобальный файл инструкций текущего агента (не удаляя существующие правила пользователя).
-
-Установщик найдёт существующие каталоги Claude Code, Antigravity, Codex и OpenCode. Если каталоги ещё не созданы, укажи `--all` или нужные флаги `--claude`, `--antigravity`, `--codex`, `--opencode`. Каждый агент получает скиллы остальных. Codex Review доступен всем.
-
-Код и шаблоны копируются в `~/.local/share/agent-orchestration`, команды появляются в `~/.local/bin`. После обычной установки клон можно удалить. Установщик сохраняет существующие одноимённые файлы и ссылки пользователя. Если каталог команд отсутствует в PATH, добавь его в профиль оболочки:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-`--dry-run` показывает пути без записи. `--bin-dir DIR` или `BIN_DIR` меняет каталог команд, `AGENT_ORCHESTRATION_HOME` меняет место хранения. `--target-dir DIR` переопределяет каталог скиллов Antigravity (по умолчанию `~/.gemini/config/skills`). Для постоянного клона есть `--link`, который использует файлы на месте. Для обновления запусти установщик снова.
-
-## Подключение правил
-
-Добавь текст нужного шаблона в глобальный файл инструкций. Можно отредактировать его под свой порядок работы.
-
-| Агент | Шаблон | Куда добавить |
+| Skill | CLI | Учётная запись |
 | --- | --- | --- |
-| Antigravity | [rules/antigravity.md](rules/antigravity.md) | `~/.gemini/config/rules/orchestration.md` (или `~/.gemini/GEMINI.md`) |
-| Claude Code | [rules/claude.md](rules/claude.md) | `~/.claude/CLAUDE.md` |
-| Codex | [rules/codex.md](rules/codex.md) | `~/.codex/AGENTS.md` |
+| [team](skills/team/SKILL.md) | Выбирает команду, изолирует правки, организует проверку | Разрешённые пользователем продукты |
+| [cursor-grok](skills/cursor-grok/SKILL.md) | `cursor-worker --family grok` | Cursor, модели Grok |
+| [cursor-openai](skills/cursor-openai/SKILL.md) | `cursor-worker --family openai` | Cursor, модели OpenAI |
+| [cursor-anthropic](skills/cursor-anthropic/SKILL.md) | `cursor-worker --family anthropic` | Cursor, модели Anthropic |
+| [cursor-composer](skills/cursor-composer/SKILL.md) | `cursor-worker --family composer` | Cursor, модели Composer |
+| [cursor-google](skills/cursor-google/SKILL.md) | `cursor-worker --family google` | Cursor, модели Google |
+| [agy](skills/agy/SKILL.md) | `agy-agent` | Google Antigravity |
+| [codex](skills/codex/SKILL.md) | `codex-agent` | OpenAI Codex |
+| [codex-review](skills/codex-review/SKILL.md) | `codex-review` | OpenAI Codex, отдельный Claude Code по явному выбору |
+| [claude](skills/claude/SKILL.md) | `claude-ask` | Claude Code |
 
-## Ручной запуск и настройка моделей
+Все Cursor Skills используют один `cursor-worker` и текущий вход браузерной авторизации **Cursor CLI**. OpenAI и Anthropic через Cursor расходуют доступный этому аккаунту пул или предоплаченный кредит Cursor согласно его плану. Подписки Codex и Claude Code применяются при использовании их самостоятельных CLI. OpenCode может быть главным агентом.
 
-```sh
-codex-agent -C /abs/project "Найди, где теряется ошибка, и укажи строки"
-codex-agent -C /abs/project --backend --effort high -f /tmp/task.md
-codex-agent --models
+## Установка и обновление
 
-# Из каталога проекта
-codex-review run --files src/api.py tests/test_api.py
-codex-review run --last 2 --deep
+Нужны Git, Bash и Python 3.10+ на POSIX-системе, а также `jq` для `claude-ask`. Установи и авторизуй CLI, которые нужны для задач. Для `cursor-worker` нужна версия Cursor CLI с поддержкой stream-json, песочницы и ограничений инструментов. Командная строка проверена на `2026.12.01-2cce722`.
 
-claude-ask --cwd /abs/project --model opus -f /tmp/question.md
-agy-agent -C /abs/project --advisor --family neon --effort xhigh -f /tmp/question.md
-agy-agent --models
+```bash
+git clone https://github.com/Ravenger2709/agent-orchestration.git
+cd agent-orchestration
+./install.sh --cursor --antigravity
 ```
 
-- Для Codex зафиксируй семейство через `CODEX_TERRA_MODEL`, `CODEX_SOL_MODEL` или `CODEX_ASTRA_MODEL`, либо передай `codex-agent --model MODEL --effort LEVEL` на один запуск. `CODEX_MODELS_CACHE` задаёт другой путь до кэша.
-- Для ревью используй `--model` и `--effort` для первого прохода, `--design-model` для второго. Постоянные настройки `model`, `deep_model`, `design_model` и уровни effort можно задать в `~/.claude/codex-review/config.json`. Второй проход включается на достаточно крупном диффе. Чтобы запустить только его, укажи `--pass design`. `--no-context` исключает сообщения текущей сессии из промпта.
-- Для Claude есть `CLAUDE_ASK_MODEL`, `CLAUDE_ASK_EFFORT`, `CLAUDE_ASK_DIRS` (каталоги аккаунтов через двоеточие) и `CLAUDE_ASK_BIN`. `--no-tools` подходит для совета по переданному контексту.
-- Для Antigravity можно передать `--model MODEL` (или `AGY_MODEL`) либо выбрать семейство через `--family neon|carbon|hydrogen` и уровень через `--effort`. Доступные модели кэшируются на сутки.
+- `./install.sh --all` устанавливает Skills для всех хостов. Можно использовать отдельные флаги `--cursor`, `--antigravity`, `--codex`, `--claude`, `--opencode` или их сочетания. Без флагов установщик обнаруживает существующие каталоги хостов.
+- `./install.sh --all --dry-run` показывает план. `--link` привязывает постоянный checkout вместо копирования. Обычная установка копирует пакеты в `~/.local/share/agent-orchestration`. Команды появляются в `~/.local/bin`. Если этого каталога нет в `PATH`, добавь `export PATH="$HOME/.local/bin:$PATH"` в профиль оболочки.
+- Для обновления выполни `git pull --ff-only` и повтори установку с нужными флагами. `./install.sh --uninstall --dry-run` показывает удаление, `./install.sh --uninstall` удаляет управляемые файлы и ссылки. Установщик сохраняет пользовательские Skills, предварительно существовавшие ссылки, конфигурацию, журналы и настройки подписок. Установка поверх модифицированного управляемого пакета останавливается.
+- `--bin-dir DIR` или `BIN_DIR` задаёт каталог команд, `AGENT_ORCHESTRATION_HOME` меняет хранилище, `--target-dir DIR` задаёт каталог Skills Antigravity. При обновлении старой установки с нестандартными путями передай те же параметры, чтобы распознать её ссылки.
 
-Обёртки запускают CLI с широкими правами. Указывай, какие файлы разрешено менять, и проверяй `git diff` после работы. Для рискованных задач выделяй отдельную рабочую копию. `agy-agent --advisor` ограничивает задачу промптом. Копия для ревью отделяет изменения проекта, а процесс ревьюера по-прежнему имеет доступ к окружению.
+| Хост | Глобальный каталог |
+| --- | --- |
+| Cursor | [`~/.cursor/skills`](https://cursor.com/docs/skills), плюс совместимые каталоги при включённом импорте |
+| Antigravity | [`~/.gemini/config/skills`](https://antigravity.google/docs/skills) |
+| Codex | [`~/.agents/skills`](https://developers.openai.com/codex/skills), существующий `~/.codex/skills` поддерживается для старых установок |
+| Claude Code | [`~/.claude/skills`](https://code.claude.com/docs/en/skills) |
+| OpenCode | [`~/.config/opencode/skills`](https://opencode.ai/docs/skills) или каталог под `XDG_CONFIG_HOME` |
 
-Проверки репозитория:
+При совместной установке Cursor видит ссылки на общие файлы Skills через импорт Claude/Codex. Установщик убирает принадлежащие ему лишние ссылки Cursor и сохраняет независимые пользовательские Skills. Для такого варианта нужен включённый импорт сторонних Skills в Cursor. Новый одиночный `--cursor` без совместимых установок использует собственный каталог Cursor.
 
-```sh
+Шаблоны в [`rules/`](rules/) можно вручную добавить в глобальные инструкции хоста. Они тоже требуют явного делегирования. Создавать правила или настройки в каждом репозитории не нужно.
+
+### Необязательные нативные плагины
+
+Для локальной установки вместо прямого дублирования Skills собери отдельный пакет. В пакет входят Skills и MIT-лицензия.
+
+```bash
+mkdir -p "$HOME/.cursor/plugins/local"
+python3 pack-plugin.py cursor "$HOME/.cursor/plugins/local/agent-orchestration"
+python3 pack-plugin.py antigravity /tmp/agent-orchestration-antigravity
+agy plugin validate /tmp/agent-orchestration-antigravity
+agy plugin install /tmp/agent-orchestration-antigravity
+```
+
+Перезагрузи окно Cursor после копирования. Для команд можно использовать путь из Skill или заранее установленный `~/.local/bin`. Официальные инструкции по упаковке и установке. [Cursor](https://cursor.com/docs/reference/plugins), [Google Antigravity](https://antigravity.google/docs/build-plugins).
+
+## Cursor CLI и выбор модели
+
+```bash
+cursor-agent login
+cursor-worker --models
+
+cursor-worker -C /abs/project --family grok --effort high --speed standard -f /tmp/task.md
+cursor-worker -C /abs/project --family openai --model MODEL_ID --role researcher "Найди причину регрессии"
+cursor-worker -C /abs/project --family anthropic --role reviewer --mode read "Проверь изменение"
+cursor-worker -C /abs/worktrees/task --family composer --role developer --mode edit "Исправь ошибку"
+cursor-worker --resume RUN_ID "Проверь граничный случай и уточни результат"
+```
+
+Первый headless запуск может потребовать, чтобы пользователь предварительно подтвердил доверие этому workspace в Cursor CLI. Обёртка использует собственный каталог данных. В обычном интерактивном терминале открой нужный workspace с тем же каталогом, проверь доверие и выйди из CLI без отправки задания.
+
+```bash
+CURSOR_DATA_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/cursor-worker/cursor-data" \
+  cursor-agent --mode ask --workspace /abs/project
+```
+
+Профили закрепляют поколения и выбирают только варианты из текущего каталога аккаунта. `--models` обнаруживает новые поколения, но для запуска новой версии нужен точный `--model` или изменение профиля. При неоднозначном или неподтверждённом режиме запуск прекращается. Для Composer 2.5 обёртка передаёт документированный `[fast=false]`, когда в каталоге есть соответствующий базовый ID. CLI самостоятельно проверяет эту привязку. [Параметры Cursor](https://cursor.com/docs/cli/overview), [варианты модели](https://cursor.com/docs/subagents).
+
+| Семейство | Профиль по умолчанию |
+| --- | --- |
+| Grok | Grok 4.7 High, Standard. На некоторых планах есть только Medium |
+| OpenAI | GPT-5.6 Luna Low, Standard |
+| Anthropic | Claude Haiku 5.5 Low, Standard. Может потребоваться включение модели в Cursor |
+| Composer | Composer 2.5 Standard |
+| Google | Gemini 3.8 Flash Low, Standard. Flash — название модели |
+
+Наличие конкретного варианта зависит от плана, команды, региона и версии CLI. [Модели и цены Cursor](https://cursor.com/docs/models-and-pricing), [Grok 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7).
+
+Единая пользовательская конфигурация находится в `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-worker.json`. `CURSOR_WORKER_CONFIG` переопределяет путь. Возьми за основу [файл профилей](skills/team/cursor-worker.json). Переопределённый профиль задаёт `base` для поколения или `model` для точного ID и необязательные `effort`, `speed` (Standard), `context`. Остальные семейства наследуют встроенные настройки. `--effort`, `--speed` и `--context` сопоставляются с доступными вариантами каталога. Для Fast нужен явный `--speed fast`. Увеличенный контекст требует явного выбора размера в профиле или запуске. Auto и Max Mode заблокированы.
+
+`--role` принимает `architect`, `developer`, `researcher`, `reviewer`, `tester`. Режим по умолчанию `read` включает нативный Ask. Для записи требуется `--mode edit`. `-C` задаёт рабочий каталог, `-f` принимает UTF-8 файл задачи, `--timeout` задаёт секунды. По умолчанию `max_parallel=2`, `timeout=900`, `catalog_timeout=30`, `max_attempts=2`. `--attempts` ограничивает повтор локальной ошибки запуска процесса и по умолчанию равен 1. После запуска модели повторов нет.
+
+## Ручная команда, продолжение и проверка
+
+В любом поддерживаемом хосте можно написать «Возьми двух Гроков», «Подключи Грока на разработку и Claude на ревью», «Возьми две модели OpenAI через Cursor», «Подключи Codex для поиска причины бага» или «Работай только самостоятельно, без внешних агентов».
+
+[Skill team](skills/team/SKILL.md) описывает декомпозицию, роли, параллельный запуск, изоляцию через Git Worktrees, доработку, независимое ревью, интеграцию и проверку. Разрешение на одно семейство не расширяет бюджет на другие. Для нескольких исполнителей с правом записи главный агент выдаёт отдельные рабочие деревья. Лимит слотов действует на запуски Cursor с общим каталогом состояния. Для смешанных команд главный агент ограничивает суммарное число процессов.
+
+Запуск печатает RUN_ID, живой ответ и имена инструментов без аргументов. Локальный RUN_ID связывает отчёт с нативным session ID. `--resume` проверяет доступность того же варианта и использует прежний workspace, роль и режим. Для успеха нужны терминальное событие провайдера, подтверждение модели, ID сессии и явный итог воркера. Главный агент всё равно проверяет ответ, diff и тесты самостоятельно.
+
+Команды исходных продуктов остаются доступны. [Codex](skills/codex/SKILL.md) по умолчанию читает, `--backend` включает запись в workspace. [Codex Review](skills/codex-review/SKILL.md) проверяет diff в отдельной копии. [Antigravity](skills/agy/SKILL.md) поддерживает нативный режим `--advisor`. [Claude Code](skills/claude/SKILL.md) использует одну выбранную учётную запись и останавливается при лимите.
+
+## Безопасность и расход лимитов
+
+- Обёртки используют нативные проверки разрешений. Cursor worker включает sandbox, временную конфигурацию, политику запрета shell и MCP, список разрешённых файловых инструментов и локальный блокирующий hook для вложенных субагентов. Команды push, merge, deploy, production и смена аккаунта запрещены. Тесты запускает главный агент. Маркер окружения блокирует вложенные запуски обёрток. Используй доверенные рабочие копии. Нативные хуки проекта, доступы и поведение провайдера зависят от его версии и конфигурации.
+- Отчёты `run.json` и журналы `events.jsonl` лежат в `${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/cursor-worker/runs/<RUN_ID>/`. Они содержат метаданные и типы событий. Задание, ответ, сырой stream, stderr и содержимое инструментов туда не записываются. Нативный Cursor хранит собственные транскрипты в приватном `cursor-data`; живой ответ виден в терминале. Не передавай секреты в промптах и не сохраняй живой вывод без необходимости.
+- Ограничение запуска и режим Standard проверяются на стороне клиента. Финансовый лимит нужно настроить в Cursor Dashboard. Для legacy-плана открой **Spending → On-Demand Usage → Monthly Limit → Disabled** и сохрани. Для плана с дополнительными кредитами открой **Billing → Additional usage credits**, отключи **Auto Top-up** и проверь доступный месячный лимит. При лимите воркер завершает работу. [Настройки расходов](https://cursor.com/dashboard/spending), [документация Cursor](https://prod.cursor.com/help/account-and-billing/spend-limits).
+
+## Проверки и upstream
+
+```bash
 python3 -m unittest discover -s tests -v
+bash -n install.sh
 ```
 
-[Лицензия MIT](LICENSE)
+Тесты используют mock CLI и временные рабочие каталоги. Для локальной проверки авторизации и текущего каталога без запроса к модели используй `cursor-worker --models`.
+
+Форк сохраняет историю оригинального проекта и [лицензию MIT](LICENSE). В новом клоне можно подключить [upstream](https://github.com/kirillshsh/agent-orchestration) командой `git remote add upstream https://github.com/kirillshsh/agent-orchestration.git` и обновлять ссылки через `git fetch upstream`.

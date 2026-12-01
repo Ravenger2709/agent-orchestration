@@ -10,14 +10,17 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMANDS = ("codex-agent", "codex-review", "claude-ask", "agy-agent")
+COMMANDS = ("codex-agent", "codex-review", "claude-ask", "agy-agent", "cursor-worker")
 AGENTS = {
     ".claude/skills": "claude",
     ".gemini/config/skills": "agy",
-    ".codex/skills": "codex",
+    ".agents/skills": "codex",
     ".config/opencode/skills": None,
 }
-SKILLS = {"codex", "codex-review", "claude", "agy"}
+SKILLS = {
+    "codex", "codex-review", "claude", "agy", "team", "cursor-grok", "cursor-openai",
+    "cursor-anthropic", "cursor-composer", "cursor-google",
+}
 
 # Generic patterns ensuring no local user paths or tokens leak into publishable files.
 PRIVATE = (
@@ -53,7 +56,8 @@ class InstallTest(unittest.TestCase):
         self.home.mkdir()
         self.env = {
             key: value for key, value in os.environ.items()
-            if not key.startswith(("CODEX_", "CLAUDE_", "ANTIGRAVITY_", "AGY_", "AGENT_ORCHESTRATION_")) and key != "BIN_DIR"
+            if not key.startswith(("CODEX_", "CLAUDE_", "ANTIGRAVITY_", "AGY_", "AGENT_ORCHESTRATION_"))
+            and key not in {"BIN_DIR", "XDG_CONFIG_HOME"}
         }
         self.env["HOME"] = str(self.home)
         self.bin = self.home / ".local" / "bin"
@@ -82,6 +86,7 @@ class InstallTest(unittest.TestCase):
             self.assertEqual({skill.name for skill in installed.iterdir()}, expected)
             for skill in expected:
                 self.assertTrue((installed / skill / "SKILL.md").is_file())
+        self.assertFalse((self.home / ".cursor/skills").exists())
         for name in COMMANDS:
             with self.subTest(command=name):
                 result = self.command(str(self.bin / name), "--help")
@@ -111,6 +116,108 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((target / "agy").exists())
         self.command(str(self.home / "commands/claude-ask"), "--help")
 
+    def test_cursor_installs_native_skills_and_reuses_later_imports(self):
+        self.install("--cursor")
+        native = self.home / ".cursor/skills"
+        self.assertEqual({skill.name for skill in native.iterdir()}, SKILLS)
+        before = (native / "team").lstat().st_ino
+        self.install("--cursor")
+        self.assertEqual((native / "team").lstat().st_ino, before)
+        dry = self.install("--cursor", "--claude", "--dry-run")
+        self.assertIn("Uses Cursor import", dry.stdout)
+        self.assertEqual({skill.name for skill in native.iterdir()}, SKILLS)
+        self.install("--claude")
+        self.assertEqual({skill.name for skill in native.iterdir()}, {"claude"})
+        self.install("--codex")
+        self.assertEqual(list(native.iterdir()), [])
+
+    def test_compatible_cursor_user_skill_is_preserved(self):
+        custom = self.home / ".claude/skills/group/cursor-grok/SKILL.md"
+        custom.parent.mkdir(parents=True)
+        custom.write_text("user skill")
+        self.install("--cursor")
+        self.assertFalse((self.home / ".cursor/skills/cursor-grok").exists())
+        self.assertEqual(custom.read_text(), "user skill")
+
+    def test_uninstall_preserves_user_files_and_replaced_links(self):
+        native = self.home / ".cursor/skills"
+        custom_bin = self.home / "custom bin"
+        custom_target = self.home / "custom skill dir"
+        config = self.home / ".cursor/settings.json"
+        config.parent.mkdir()
+        config.write_text('{"unrelatedSetting": true}')
+        self.install("--all", "--bin-dir", str(custom_bin), "--target-dir", str(custom_target))
+        protected = custom_target / "team"
+        protected.unlink()
+        protected.mkdir()
+        (protected / "SKILL.md").write_text("replacement skill")
+        outside = self.workspace / "custom command"
+        outside.write_text("outside file")
+        (custom_bin / "agy-agent").unlink()
+        (custom_bin / "agy-agent").symlink_to(outside)
+        native.mkdir(parents=True, exist_ok=True)
+        (native / "unrelated.md").write_text("unrelated skill")
+        self.install("--uninstall", "--dry-run")
+        self.assertTrue((custom_bin / "cursor-worker").is_symlink())
+        self.install("--uninstall")
+        self.assertFalse((custom_bin / "cursor-worker").exists())
+        self.assertEqual((custom_bin / "agy-agent").resolve(), outside)
+        self.assertEqual((protected / "SKILL.md").read_text(), "replacement skill")
+        self.assertEqual((native / "unrelated.md").read_text(), "unrelated skill")
+        self.assertEqual(config.read_text(), '{"unrelatedSetting": true}')
+        self.assertEqual(outside.read_text(), "outside file")
+        self.install("--uninstall")
+
+    def test_uninstall_link_mode_leaves_source_checkout(self):
+        self.install("--cursor", "--link")
+        self.assertEqual((self.home / ".cursor/skills/team").resolve(), ROOT / "skills/team")
+        self.install("--uninstall")
+        self.assertFalse((self.home / ".cursor/skills/team").is_symlink())
+        self.assertTrue((ROOT / "skills/team/SKILL.md").is_file())
+        self.install("--cursor")
+        self.assertTrue((self.home / ".cursor/skills/team/SKILL.md").is_file())
+
+    def test_upgrades_upstream_copy_installation_in_place(self):
+        legacy = self.workspace / "upstream checkout"
+        legacy.mkdir()
+        archive = subprocess.check_output([
+            "git", "archive", "c6643febc2737edf813a4278508dbb245d98f699",
+        ], cwd=ROOT)
+        subprocess.run(["tar", "-x", "-C", str(legacy)], input=archive, check=True)
+        self.install("--all", cwd=legacy)
+        claude_link = self.home / ".codex/skills/claude"
+        old_inode = claude_link.lstat().st_ino
+        self.install("--all")
+        self.assertEqual(claude_link.lstat().st_ino, old_inode)
+        self.assertTrue((self.home / ".codex/skills/team/SKILL.md").is_file())
+        self.assertFalse((self.home / ".agents/skills/claude").exists())
+        self.assertTrue((self.bin / "cursor-worker").is_symlink())
+        self.install("--uninstall")
+        self.assertFalse(claude_link.is_symlink())
+
+    def test_local_store_edits_are_preserved(self):
+        self.install("--cursor")
+        store = self.home / ".local/share/agent-orchestration"
+        package_file = store / "skills/team/SKILL.md"
+        package_file.write_text("local edit")
+        addition = store / "rules/custom.md"
+        addition.write_text("user rule")
+        update = self.command(str(ROOT / "install.sh"), "--cursor", check=False)
+        self.assertNotEqual(update.returncode, 0)
+        self.assertIn(str(package_file), update.stderr)
+        self.install("--uninstall")
+        self.assertEqual(package_file.read_text(), "local edit")
+        self.assertEqual(addition.read_text(), "user rule")
+        self.assertFalse((store / "LICENSE").exists())
+
+    def test_uninstall_removes_generated_package_bytecode(self):
+        self.install("--cursor")
+        self.command(str(self.bin / "cursor-worker"), "--help")
+        self.command(str(self.bin / "codex-review"), "--help")
+        self.install("--uninstall")
+        self.assertFalse((self.home / ".local/share/agent-orchestration").exists())
+        self.install("--cursor")
+
     def test_agy_wrapper_forwards_the_task_and_viewer_status(self):
         self.install("--antigravity")
         fake_dir = self.workspace / "agent-bin"
@@ -124,6 +231,7 @@ class InstallTest(unittest.TestCase):
             "if args == ['models']:\n"
             "    print('gemini-5-neon-xhigh\\tGemini 5 Neon (XHigh)')\n"
             "    sys.exit(0)\n"
+            "assert os.environ['AGENT_ORCHESTRATION_WORKER'] == '1'\n"
             "Path(os.environ['AGY_TEST_ARGS']).write_text(json.dumps(args))\n"
             "if os.environ.get('AGY_TEST_TIMEOUT'):\n"
             "    print('print timeout reached')\n"
@@ -145,6 +253,9 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(args[args.index("--conversation") + 1], "abc")
         self.assertEqual(args[args.index("--add-dir") + 1], str(self.workspace.resolve()))
         self.assertEqual(args[args.index("--print-timeout") + 1], "60m")
+        self.assertEqual(args[args.index("--mode") + 1], "plan")
+        self.assertIn("--sandbox", args)
+        self.assertNotIn("--dangerously-skip-permissions", args)
         prompt = args[args.index("-p") + 1]
         self.assertIn("Context from the file", prompt)
         self.assertEqual(prompt.count("Весь контекст в сообщении."), 2)
@@ -156,8 +267,21 @@ class InstallTest(unittest.TestCase):
         again = json.loads(args_file.read_text())
         self.assertNotEqual(again[again.index("--log-file") + 1], str(log))
 
+        for settings in ({"toolPermission": "always-proceed"}, {"useG1Credits": True}):
+            with self.subTest(settings=settings):
+                settings_file = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+                settings_file.write_text(json.dumps(settings))
+                blocked = self.command(*command, env=env, check=False)
+                self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
+                self.assertIn("disable always-proceed permissions and AI credits", blocked.stderr)
+
+        recursive = self.command(*command, env={**env, "AGENT_ORCHESTRATION_WORKER": "1"}, check=False)
+        self.assertEqual(recursive.returncode, 2, recursive.stdout + recursive.stderr)
+        self.assertIn("delegation from an external worker is disabled", recursive.stderr)
+        self.assertEqual(json.loads(args_file.read_text()), again)
+
     @unittest.skipUnless(shutil.which("jq"), "claude-ask requires jq")
-    def test_claude_retries_http_429_on_the_next_account(self):
+    def test_claude_uses_one_explicit_account_and_stops_on_http_429(self):
         self.install("--claude")
         (self.home / ".claude-acc2").mkdir()
         fake = self.workspace / "fake-claude"
@@ -169,6 +293,9 @@ class InstallTest(unittest.TestCase):
             "assert args[args.index('--model') + 1] == 'opus'\n"
             "assert args[args.index('--effort') + 1] == 'max'\n"
             "assert args[args.index('--tools') + 1] == ''\n"
+            "assert args[args.index('--permission-mode') + 1] == 'dontAsk'\n"
+            "assert '--dangerously-skip-permissions' not in args\n"
+            "assert os.environ['AGENT_ORCHESTRATION_WORKER'] == '1'\n"
             "assert 'HTTP_PROXY' not in os.environ\n"
             "assert os.environ['HTTPS_PROXY'] == 'http://example.test:8080'\n"
             "if Path(os.environ['CLAUDE_CONFIG_DIR']).name == '.claude':\n"
@@ -181,7 +308,15 @@ class InstallTest(unittest.TestCase):
             **self.env, "CLAUDE_ASK_BIN": str(fake), "HTTP_PROXY": "socks5://example.test:8080",
             "HTTPS_PROXY": "http://example.test:8080",
         }
-        result = self.command(str(self.bin / "claude-ask"), "--no-tools", "question", env=env)
-        self.assertIn("question", result.stdout)
-        self.assertIn("account=.claude-acc2 session=abc", result.stdout)
+        env["CLAUDE_ASK_DIRS"] = f"{self.home / '.claude'}:{self.home / '.claude-acc2'}"
+        command = str(self.bin / "claude-ask"), "--no-tools", "question"
+        result = self.command(*command, env=env, check=False)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
         self.assertIn("лимит", result.stderr)
+        chosen = self.command(*command, env={**env, "CLAUDE_CONFIG_DIR": str(self.home / ".claude-acc2")})
+        self.assertIn("question", chosen.stdout)
+        self.assertIn("account=.claude-acc2 session=abc", chosen.stdout)
+        recursive = self.command(*command, env={**env, "AGENT_ORCHESTRATION_WORKER": "1"}, check=False)
+        self.assertEqual(recursive.returncode, 2, recursive.stdout + recursive.stderr)
+        self.assertIn("delegation from an external worker is disabled", recursive.stderr)

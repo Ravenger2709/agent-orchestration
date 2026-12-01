@@ -358,17 +358,25 @@ def cmd_ask(args: argparse.Namespace) -> int:
         raise ReviewError("переспросить нельзя: сессия Codex этого ревью уже закрыта", 2)
     question = " ".join(args.question)
     answer = reviews.run_dir(record["id"]) / f"answer-{int(time.time())}.txt"
-    command = ["codex", "exec", "resume", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-m", record["model"],
-               "-c", f'model_reasoning_effort="{record["effort"]}"', "--json", "-o", str(answer)]  # fmt: skip
+    command = [
+        "codex", "exec", "resume", "--skip-git-repo-check",
+        "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+        "-c", "mcp_servers={}", "-m", record["model"],
+        "-c", f'model_reasoning_effort="{record["effort"]}"', "--json", "-o", str(answer),
+    ]
     if config.get("codex_profile", "isolated") == "isolated":
-        command += ["--ignore-user-config", "--ignore-rules"]
-        for feature in CODEX_DISABLED_FEATURES:
-            command += ["--disable", feature]
+        command.append("--ignore-user-config")
+    for feature in CODEX_DISABLED_FEATURES:
+        command.extend(("--disable", feature))
     prompt = (
         "The author of the change answers your review below. Re-check against the code (run things if needed) and reply in "
-        "Russian, briefly: do you keep, revise or withdraw the finding, and why. Plain text, no JSON.\n\n" + question
+        "Russian, briefly: do you keep, revise or withdraw the finding, and why. Stay in the review workspace; do not "
+        "edit, commit, push, merge, deploy, invoke agents or switch models or accounts. Plain text, no JSON.\n\n" + question
     )
-    proc = subprocess.run([*command, record["thread_id"], prompt], cwd=record["workspace"], capture_output=True, text=True)
+    proc = subprocess.run(
+        [*command, record["thread_id"], prompt], cwd=record["workspace"],
+        env={**os.environ, "AGENT_ORCHESTRATION_WORKER": "1"}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )
     if proc.returncode != 0 or not answer.exists():
         raise ReviewError(f"codex exec resume: {proc.stderr.strip()[-500:]}", 1)
     # The follow-up is part of the review's Codex session, so its cost joins the review's.
@@ -527,6 +535,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.func in (cmd_run, cmd_ask, cmd_bench_run) and os.environ.get("AGENT_ORCHESTRATION_WORKER") == "1":
+            raise ReviewError("delegation from an external worker is disabled", 2)
         return args.func(args)
     except ReviewError as exc:
         print(f"codex-review: {exc}", file=sys.stderr)

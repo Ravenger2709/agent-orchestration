@@ -21,10 +21,28 @@ CACHE_TTL = 24 * 60 * 60
 MODEL_ID = re.compile(r"gemini-\d+(?:\.\d+)*-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)")
 LABELLED_MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]*")
 ADVISOR = "Весь контекст в сообщении. Не открывай файлы, не запускай команды и не ищи в интернете: сразу дай ответ."
+WORKER_SCOPE = (
+    "Работай только над этой задачей в указанном каталоге. Внешних агентов, команды делегирования и другие модели не запускай. "
+    "Пуш, слияние, деплой, доступ к production, смена аккаунта и изменение глобальных настроек или лимитов запрещены."
+)
 
 
 def cli_home() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def check_permissions() -> None:
+    settings_path = cli_home() / "settings.json"
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        raise ValueError(f"could not validate Antigravity permissions in {settings_path}") from None
+    if not isinstance(settings, dict):
+        raise ValueError(f"could not validate Antigravity permissions in {settings_path}")
+    if settings.get("toolPermission") == "always-proceed" or settings.get("useG1Credits") is True:
+        raise ValueError("disable always-proceed permissions and AI credits for delegated Antigravity runs")
 
 
 def parse_models(lines: list[str]) -> dict[str, str]:
@@ -113,6 +131,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("Model list unavailable. The family fallback is used unless --model is set.")
         return 0
+    if os.environ.get("AGENT_ORCHESTRATION_WORKER") == "1":
+        parser.error("delegation from an external worker is disabled")
+    try:
+        check_permissions()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     cwd = args.cwd.expanduser().resolve()
     if not cwd.is_dir():
@@ -127,15 +151,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("provide a prompt or -f FILE")
     if args.advisor:
         prompt = f"{ADVISOR}\n\n{prompt}\n\n{ADVISOR}"
+    prompt = f"{WORKER_SCOPE}\n\n{prompt}"
     model = args.model or resolve_agy_model(args.family, effort)
 
     try:
         log_dir = cli_home() / "log"
-        log_dir.mkdir(parents=True, exist_ok=True)
+        log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, log = tempfile.mkstemp(prefix=time.strftime("cli-%Y%m%d_%H%M%S-"), suffix=".log", dir=log_dir)
         os.close(fd)
         command = [
-            "agy", "--dangerously-skip-permissions", "-p", prompt, "--model", model,
+            "agy", "--mode", "plan" if args.advisor else "accept-edits", "--sandbox",
+            "--disable-slash-commands", "-p", prompt, "--model", model,
             "--add-dir", str(cwd), "--print-timeout", args.timeout, "--log-file", log,
             "--output-format", "stream-json",
         ]
@@ -143,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             command += ["--conversation", args.conversation]
         with subprocess.Popen(
             command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, env={**os.environ, "AGENT_ORCHESTRATION_WORKER": "1"},
             text=True, encoding="utf-8", errors="replace",
         ) as process:
             try:

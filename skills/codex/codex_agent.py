@@ -7,9 +7,8 @@
     codex-agent -C /abs/project --backend --astra -f /abs/hard.md
     codex-agent --resume <run> "уточнение"
 
-Codex идёт с полным доступом (yolo: без песочницы и подтверждений), но без ~/.codex/config.toml — без MCP,
-notify, плагинов и коннекторов аккаунта. Режим — только роль в промпте: в разведке он не правит проект, в бэкенде
-правит только бэк. Печатает по строке на шаг, в конце итог, правки в дереве и отчёт целиком; всё лежит
+Codex использует песочницу read-only для разведки и workspace-write для бэкенда, без повышения прав и без
+пользовательской конфигурации Codex. Печатает по строке на шаг, в конце итог, правки в дереве и отчёт целиком; всё лежит
 в ~/.claude/codex-agent/runs/<run>/.
 
 Код выхода: 0 — отчёт есть, 1 — Codex упал, 2 — неверные аргументы, 3 — закончил без отчёта,
@@ -85,10 +84,13 @@ RUNS = Path(os.environ.get("CODEX_AGENT_HOME") or Path.home() / ".claude" / "cod
 KEEP_DAYS = 7
 IDLE_NOTE = 60.0  # секунд тишины до строки «… думает», чтобы живой вывод не казался зависшим
 TASK_FILE_LIMIT = 400_000
-# OpenAI отвечает 429, когда заняты все параллельные слоты аккаунта. Такой запуск не падает, а ждёт слот,
-# поэтому воркеров можно ставить сколько угодно: лишние стартуют сами, когда кто-то закончит.
+# Повтор на том же аккаунте разрешён только при явном --busy-wait и только для временной занятости.
 BUSY = re.compile(r"\b429\b|too many requests", re.IGNORECASE)
-BUSY_WAIT_MIN = 240.0  # минут ожидания слота, потом ошибка
+QUOTA = re.compile(
+    r"quota|(?:usage|spend(?:ing)?)[_ -]limit|insufficient[_ -](?:funds|credits)|"
+    r"billing|out of credits|resource[_ -]exhausted", re.IGNORECASE,
+)
+MAX_BUSY_RETRIES = 2
 BUSY_PAUSE = (15.0, 90.0)  # первая и самая длинная пауза между попытками, секунд
 CONTINUE_AFTER_BUSY = "Продолжи ту же задачу с места, где остановился."
 
@@ -109,14 +111,13 @@ SHELL_WRAPPER = re.compile(r"""^/bin/(?:ba|z)?sh -l?c (?:'(.*)'|"(.*)")$""", re.
 
 COMMON_HEAD = """Тебя запустил другой агент-оркестратор без интерактива: отчёт читает он. \
 Правила длины и оформления для пользовательского чата неприменимы: пиши отчёт настолько полным, \
-насколько нужно для точности, но без воды."""
+насколько нужно для точности, но без воды. Внешних агентов, команды делегирования и другие модели не запускай. \
+Пуш, слияние, деплой, доступ к production, смена аккаунта и изменение глобальных настроек или лимитов запрещены."""
 
 EXPLORE_RULES = """Ты — субагент-разведчик. {head}
 
 Правила этого запуска:
-- Это разведка: файлы проекта не правь, не коммить, не создавай ветки. Остальное можно, доступ полный: запускай \
-тесты и скрипты, воспроизводи баг, поднимай сервисы, ходи в сеть; временные файлы клади в /tmp. Что запустил в фоне, \
-останови до отчёта.
+- Это разведка в песочнице read-only. Изучи файлы и запусти проверки, которые выполняются при этих ограничениях.
 - Работай автономно, вопросов не задавай. При неоднозначности выбери разумную трактовку и отметь её в отчёте.
 - Рамки: проект {dir} и пути, прямо названные в задаче. Окружение, процессы, ~/.codex, ~/.claude, ~/.gemini и посторонние \
 папки не исследуй, если задача их не называет.
@@ -191,13 +192,21 @@ def pick_model(args: argparse.Namespace, parent: dict[str, Any] | None) -> tuple
 
 
 def codex_command(
-    workdir: Path, answer: Path, thread: str | None, model: tuple[str, str, int | None], speed: str
+    workdir: Path, answer: Path, thread: str | None, model: tuple[str, str, int | None], speed: str, mode: str
 ) -> list[str]:
-    # Полный доступ (yolo) в любом режиме. `exec resume` не знает -C: папку задаёт cwd процесса.
+    # `exec resume` принимает конфигурацию песочницы через -c, а рабочую папку получает через cwd.
     name, effort, window = model
-    command = ["codex", "exec", *(["resume", thread] if thread else []), "--ignore-user-config", "--ignore-rules"]
+    command = ["codex", "exec", *(["resume", thread] if thread else []), "--ignore-user-config"]
     command += ["--skip-git-repo-check", *([] if thread else ["-C", str(workdir)])]
-    command += ["--dangerously-bypass-approvals-and-sandbox", "-m", name, "-c", f'model_reasoning_effort="{effort}"']
+    sandbox = "workspace-write" if mode == "backend" else "read-only"
+    command += [
+        "-c", f'sandbox_mode="{sandbox}"',
+        "-c", "sandbox_workspace_write.network_access=false",
+        "-c", 'approval_policy="never"',
+        "-c", 'web_search="disabled"',
+        "-c", "mcp_servers={}",
+        "-m", name, "-c", f'model_reasoning_effort="{effort}"',
+    ]
     command += ["-c", f'service_tier="{SERVICE_TIERS[speed]}"']
     context = CONTEXT
     if name.endswith("-astra") or (window is not None and window < 500_000):
@@ -346,7 +355,9 @@ class Run:
     def busy(self, code: int) -> bool:
         """Попытка упала на 429 — у аккаунта заняты параллельные слоты, — а не на лимите расхода или своей ошибке."""
         text = self.fatal or (self.errors[-1] if self.errors else "")
-        return (code != 0 or self.failed) and bool(BUSY.search(text)) and "usage limit" not in text.lower()
+        return (code != 0 or self.failed) and bool(BUSY.search(text)) and not any(
+            QUOTA.search(message) for message in (text, *self.errors)
+        )
 
     def retry(self) -> None:
         self.failed = False
@@ -442,6 +453,7 @@ def execute(
     """Одна попытка `codex exec`: события — в events.jsonl и живой вывод, результат — код выхода процесса."""
     process = subprocess.Popen(
         command, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+        env={**os.environ, "AGENT_ORCHESTRATION_WORKER": "1"},
         text=True, encoding="utf-8", errors="replace", start_new_session=True,
     )  # fmt: skip
     state["process"] = process
@@ -557,8 +569,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--timeout", type=float, help="минут до остановки (по умолчанию без ограничения)"
     )
     parser.add_argument(
-        "--busy-wait", type=float, default=BUSY_WAIT_MIN,
-        help=f"минут ждать свободный слот при 429 (по умолчанию {BUSY_WAIT_MIN:g})",
+        "--busy-wait", type=float, default=0,
+        help=f"минут ждать при временной занятости (по умолчанию 0, максимум {MAX_BUSY_RETRIES} повторов)",
     )  # fmt: skip
     parser.add_argument("--dry-run", action="store_true", help="показать команду и промпт, Codex не запускать")
     args = parser.parse_args(argv)
@@ -579,6 +591,8 @@ def main(argv: list[str]) -> int:
         for family in FAMILY_EFFORTS:
             print(f"{family}: {resolve_codex_family(family)[0]}")
         return 0
+    if not args.dry_run and os.environ.get("AGENT_ORCHESTRATION_WORKER") == "1":
+        raise UsageError("delegation from an external worker is disabled")
     parent = find_run(args.resume) if args.resume else None
     if parent and not parent.get("thread"):
         raise UsageError(f"--resume: у запуска {parent['id']} нет thread id — Codex не стартовал, продолжать нечего")
@@ -616,7 +630,7 @@ def main(argv: list[str]) -> int:
         # Параллельные запуски в одну секунду: папка занята — берём новый id, а не пишем в чужую.
         for _ in range(20):
             try:
-                (RUNS / run_id).mkdir(parents=True)
+                (RUNS / run_id).mkdir(mode=0o700, parents=True)
                 break
             except FileExistsError:
                 run_id = new_run_id(args.name)
@@ -624,7 +638,7 @@ def main(argv: list[str]) -> int:
             raise UsageError(f"не удалось занять свободную папку запуска в {RUNS}")
     folder = RUNS / run_id
     answer = folder / "answer.md"
-    command = codex_command(workdir, answer, thread, model, args.speed)
+    command = codex_command(workdir, answer, thread, model, args.speed, mode)
     if args.dry_run:
         print(shlex.join(command))
         print(f"\n--- prompt ({len(prompt)} символов) ---\n{prompt}")
@@ -639,7 +653,8 @@ def main(argv: list[str]) -> int:
 
     before = git_state(workdir)
     resumed = f" · продолжение {parent['id']}" if parent else ""
-    print(f"codex {model[0]} · {model[1]} · {mode} · полный доступ · {args.speed} · {workdir} · run {run_id}{resumed}", flush=True)
+    sandbox = "workspace-write" if mode == "backend" else "read-only"
+    print(f"codex {model[0]} · {model[1]} · {mode} · {sandbox} · {args.speed} · {workdir} · run {run_id}{resumed}", flush=True)
 
     run = Run(before[0] if before else workdir, meta["started_at"])
     state: dict[str, Any] = {"timed_out": False, "stopped": False, "process": None}
@@ -666,6 +681,7 @@ def main(argv: list[str]) -> int:
     deadline = (time.monotonic() + args.timeout * 60) if args.timeout is not None else None
     attempt_command, attempt_prompt = command, prompt
     code = 0
+    retries = 0
     try:
         with (folder / "events.jsonl").open("w") as events, (folder / "stderr.log").open("w") as stderr:
             while True:
@@ -681,11 +697,14 @@ def main(argv: list[str]) -> int:
                     write_meta(folder, meta)
                     print(f"■ ERROR · codex не запустился: {error}", flush=True)
                     return 1
-                if state["timed_out"] or state["stopped"] or not run.busy(code):
+                if state["timed_out"] or state["stopped"] or budget == 0 or not run.busy(code):
                     break
                 waited += time.monotonic() - attempt_started  # сам запуск тоже ждёт: CLI повторяет 429 внутри
                 if waited >= budget:
                     run.say(f"! слот у OpenAI не освободился за {duration(waited)} — сдаюсь")
+                    break
+                if retries >= MAX_BUSY_RETRIES:
+                    run.say(f"! слот у OpenAI не освободился после {retries} повторов — сдаюсь")
                     break
                 sleep_for = min(pause * random.uniform(0.7, 1.3), budget - waited)
                 if deadline is not None:
@@ -701,9 +720,10 @@ def main(argv: list[str]) -> int:
                     state["timed_out"] = True
                     break
                 waited += sleep_for
+                retries += 1
                 pause = min(pause * 1.6, max_pause)
                 if run.worked and run.thread:  # оборвался посреди работы — продолжаем тот же диалог, а не заново
-                    attempt_command = codex_command(workdir, answer, run.thread, model, args.speed)
+                    attempt_command = codex_command(workdir, answer, run.thread, model, args.speed, mode)
                     attempt_prompt = build_prompt(mode, workdir, CONTINUE_AFTER_BUSY, resumed=True)
                 run.retry()
     finally:

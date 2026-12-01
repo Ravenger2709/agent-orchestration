@@ -92,13 +92,9 @@ DEFAULTS: dict[str, Any] = {
     "design_enabled": True,
     "design_min_lines": 150,
     "design_effort": "high",
-    # Opus is opt-in via --design-model opus or design_opus_enabled=true.
-    "design_opus_enabled": False,
-    "design_opus_min_lines": 300,
-    "design_opus_new_file_lines": 150,
+    # Claude Code requires explicit --design-model on each run.
     "design_opus_model": "opus",
     "design_opus_effort": "high",
-    "design_opus_shared_prefixes": [],
     # Models whose context is smaller than `context_window` (750k): a larger setting lets the history outgrow them.
     "context_windows": {"gpt-6-astra": 272000, "gpt-6.2-astra": 272000},
     "timeout_min": 45,
