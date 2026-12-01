@@ -19,7 +19,7 @@ from .models import (
 from .runtime import (
     RUN_ID, SESSION_ID, WORKER_ENV, Interrupted, Status, StopRun, child_env, diagnostic,
     handle_signals, lock_any, private_dir, private_open, run_stream, workspace_root,
-    write_guard_plugin, write_json,
+    user_config_dir, write_guard_plugin, write_json,
 )
 
 DEFAULTS = Path(__file__).resolve().parents[2] / "cursor-worker.json"
@@ -51,7 +51,7 @@ TASK_MAX_BYTES = 400_000
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--models", action="store_true", help="list account variants; never start a model")
-    parser.add_argument("--auth", choices=AUTH_SOURCES, help="login or use CURSOR_API_KEY from the environment")
+    parser.add_argument("--auth", choices=AUTH_SOURCES, help="login or use a Cursor API key from the environment or private file")
     parser.add_argument("-C", "--cwd", type=Path, help="existing workspace")
     parser.add_argument("--family", choices=FAMILIES)
     parser.add_argument("--model", help="exact ID from --models")
@@ -79,14 +79,9 @@ def arguments(argv):
     return args
 
 
-def config_location():
-    directory = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return directory / "agent-orchestration" / "cursor-worker.json"
-
-
 def read_config():
     explicit = os.environ.get("CURSOR_WORKER_CONFIG")
-    path = Path(explicit).expanduser() if explicit else config_location()
+    path = Path(explicit).expanduser() if explicit else user_config_dir() / "cursor-worker.json"
     config = json.loads(DEFAULTS.read_text())
     if not explicit and not path.exists():
         return config

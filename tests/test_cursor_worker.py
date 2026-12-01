@@ -33,6 +33,7 @@ class CursorWorkerTests(unittest.TestCase):
             "CURSOR_WORKER_CONFIG": str(self.config),
             "CURSOR_CONFIG_DIR": str(self.cursor_config),
             "XDG_STATE_HOME": str(self.root),
+            "XDG_CONFIG_HOME": str(self.root / "xdg-config"),
             "CURSOR_API_KEY": "FAKE_CURSOR_KEY",
             "CURSOR_API_ENDPOINT": "https://example.invalid",
             "GROK_BUILD_API_KEY": "FAKE_GROK_KEY",
@@ -297,6 +298,39 @@ class CursorWorkerTests(unittest.TestCase):
         for path in (self.state / "runs").glob("*/*"):
             self.assertNotIn("FAKE_CURSOR_KEY", path.read_text())
         self.assertNotIn("FAKE_CURSOR_KEY", " ".join(self.calls()[0]["args"]))
+
+    def test_private_api_key_file_works_without_environment_variable(self):
+        self.options(expect_key=True)
+        self.env.pop("CURSOR_API_KEY")
+        credential = Path(self.env["XDG_CONFIG_HOME"]) / "agent-orchestration/cursor-api-key"
+        credential.parent.mkdir(parents=True)
+        credential.write_text("FAKE_CURSOR_KEY\n")
+        credential.chmod(0o600)
+        result = self.worker("--auth", "api-key", "--models")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.worker("--auth", "api-key", "Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Read({credential})", self.calls()[0]["config"]["permissions"]["deny"])
+        for path in (self.state / "runs").glob("*/*"):
+            self.assertNotIn("FAKE_CURSOR_KEY", path.read_text())
+
+    def test_private_api_key_file_rejects_shared_or_symbolic_paths(self):
+        self.env.pop("CURSOR_API_KEY")
+        credential = Path(self.env["XDG_CONFIG_HOME"]) / "agent-orchestration/cursor-api-key"
+        credential.parent.mkdir(parents=True)
+        credential.write_text("FAKE_CURSOR_KEY\n")
+        credential.chmod(0o644)
+        result = self.worker("--auth", "api-key", "--models")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("readable only by you", result.stderr)
+        target = credential.with_suffix(".original")
+        credential.rename(target)
+        target.chmod(0o600)
+        credential.symlink_to(target)
+        result = self.worker("--auth", "api-key", "--models")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not read the private Cursor key file", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_api_key_mode_requires_a_key_before_model_discovery(self):
         self.env.pop("CURSOR_API_KEY")

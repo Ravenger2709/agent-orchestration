@@ -7,6 +7,7 @@ import os
 import re
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -87,6 +88,33 @@ def workspace_root(workspace):
     return next((p for p in (workspace, *workspace.parents) if (p / ".git").exists()), workspace)
 
 
+def user_config_dir():
+    directory = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return directory / "agent-orchestration"
+
+
+def cursor_api_key(credential):
+    key = os.environ.get("CURSOR_API_KEY")
+    if key is None:
+        try:
+            descriptor = private_open(credential, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(descriptor, encoding="ascii") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise WorkerError("The Cursor key file must be a regular file owned by you and readable only by you.")
+                content = stream.read(4097)
+                if len(content) > 4096:
+                    raise WorkerError("The Cursor key file is too large.")
+                key = content.strip()
+        except FileNotFoundError:
+            raise WorkerError("API-key authentication requires CURSOR_API_KEY or the private cursor-api-key file.") from None
+        except (OSError, UnicodeError):
+            raise WorkerError("Could not read the private Cursor key file.") from None
+    if not key or len(key) > 4096 or any(char.isspace() for char in key):
+        raise WorkerError("The Cursor API key must be a single nonempty token.")
+    return key
+
+
 def child_env(config, data, mode, workspace, auth_source):
     # Keep the effective billing team and all user denials. Isolate writable
     # model preferences and ignore any permission grants from workspace config.
@@ -112,12 +140,10 @@ def child_env(config, data, mode, workspace, auth_source):
         "CURSOR_DATA_DIR": str(data),
         "NO_COLOR": "1",
     })
+    credential = user_config_dir().resolve() / "cursor-api-key"
     if auth_source == "env":
-        api_key = os.environ.get("CURSOR_API_KEY", "")
-        if not api_key.strip():
-            raise WorkerError("API-key authentication requires CURSOR_API_KEY in this process environment.")
-        env["CURSOR_API_KEY"] = api_key
-    deny = [*DENIES, *original_denials]
+        env["CURSOR_API_KEY"] = cursor_api_key(credential)
+    deny = [*DENIES, *original_denials, f"Read({credential})", f"Write({credential})"]
     for pattern in PROTECTED:
         deny.extend((f"Read({pattern})", f"Write({pattern})"))
     if mode == "read":
