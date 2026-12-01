@@ -78,6 +78,8 @@ cursor-worker -C /abs/worktrees/task --family composer --role developer --mode e
 cursor-worker --resume RUN_ID "Check the edge case and update the result"
 ```
 
+In the Antigravity desktop app, use its normal terminal approval to run `cursor-worker` outside the Terminal Sandbox. The worker needs host configuration and network access. You can allow the exact `/absolute/path/cursor-worker --models` command for catalog lookup. Other commands use normal Antigravity approvals. [Antigravity permissions](https://antigravity.google/docs/permissions?app=antigravity)
+
 For a personal key from the Cursor Dashboard, supply `CURSOR_API_KEY` through the process environment. Use `cursor-worker --auth api-key --models` for one run. For IDE delegation, set `"auth": "api-key"` in the wrapper config. For persistent access, save the key as one line in `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-api-key` with mode `0600`. The wrapper reads that file when `CURSOR_API_KEY` is absent from the environment. Browser login remains the default `"auth": "login"`. The wrapper passes the key only through the Cursor CLI process environment. Keep it out of profile JSON and task text. [Cursor CLI authentication](https://prod.cursor.com/docs/cli/reference/authentication)
 
 The first headless run may require the user to confirm workspace trust in Cursor CLI. The wrapper uses a separate native data directory. Open the workspace interactively with the same directory, review the trust prompt and exit without sending a task.

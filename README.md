@@ -78,6 +78,8 @@ cursor-worker -C /abs/worktrees/task --family composer --role developer --mode e
 cursor-worker --resume RUN_ID "Проверь граничный случай и уточни результат"
 ```
 
+В настольном Antigravity запускай `cursor-worker` через штатное разрешение терминала на выполнение вне Terminal Sandbox. Обёртке нужны конфигурация хоста и доступ к сети. Для запроса каталога можно разрешить точную команду `/абсолютный/путь/cursor-worker --models`. Остальные команды используют обычные разрешения Antigravity. [Разрешения Antigravity](https://antigravity.google/docs/permissions?app=antigravity)
+
 Если ты используешь личный ключ из Cursor Dashboard, передай `CURSOR_API_KEY` через окружение. Для одного запуска укажи `cursor-worker --auth api-key --models`. Для делегирования из IDE задай `"auth": "api-key"` в конфигурации обёртки. Для постоянного доступа сохрани сам ключ одной строкой в `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-api-key` с правами `0600`. Обёртка читает файл, когда `CURSOR_API_KEY` отсутствует в окружении. Для обычного браузерного входа действует `"auth": "login"`. Ключ передаётся только в окружении процесса Cursor CLI. Не записывай его в JSON профилей или текст задачи. [Аутентификация Cursor CLI](https://prod.cursor.com/docs/cli/reference/authentication)
 
 Первый headless запуск может потребовать, чтобы пользователь предварительно подтвердил доверие этому workspace в Cursor CLI. Обёртка использует собственный каталог данных. В обычном интерактивном терминале открой нужный workspace с тем же каталогом, проверь доверие и выйди из CLI без отправки задания.
