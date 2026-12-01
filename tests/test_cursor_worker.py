@@ -83,6 +83,29 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertIn("grok-4.7  Grok 4.7  [effort=?, speed=?", result.stdout)
         self.assertEqual(self.calls(), [])
 
+    def test_latest_filtered_catalog_keeps_each_claude_line(self):
+        self.options(catalog={
+            "claude-opus-5-thinking-high": "Claude Opus 5 High",
+            "claude-opus-5-5-high": "Claude Opus 5.5 High",
+            "claude-opus-5-5-high-fast": "Claude Opus 5.5 High Fast",
+            "claude-sonnet-5-5-low": "Claude Sonnet 5.5 Low",
+            "claude-haiku-5-5-low": "Claude Haiku 5.5 Low",
+            "claude-fable-5-1-low": "Claude Fable 5.1 Low",
+            "claude-fable-5-2-low": "Claude Fable 5.2 Low",
+            "grok-4.7-high": "Grok 4.7 High",
+        })
+        result = self.worker("--models", "--family", "anthropic", "--latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for model in ("claude-opus-5-5-high", "claude-opus-5-5-high-fast",
+                      "claude-sonnet-5-5-low", "claude-haiku-5-5-low", "claude-fable-5-2-low"):
+            self.assertIn(f"  {model}  ", result.stdout)
+        for model in ("claude-opus-5-thinking-high", "claude-fable-5-1-low", "grok-4.7-high"):
+            self.assertNotIn(f"  {model}  ", result.stdout)
+        unfiltered = self.worker("--models", "--family", "anthropic")
+        self.assertEqual(unfiltered.returncode, 0, unfiltered.stderr)
+        self.assertIn("claude-opus-5-thinking-high", unfiltered.stdout)
+        self.assertFalse(self.calls())
+
     def test_default_is_pinned_and_parameters_are_exact(self):
         result = self.worker("--family", "grok", "--effort", "high", "--speed", "standard", "Find bug")
         self.assertEqual(result.returncode, 0, result.stderr)

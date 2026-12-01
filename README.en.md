@@ -89,6 +89,8 @@ CURSOR_DATA_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/curso
   cursor-agent --mode ask --workspace /abs/project
 ```
 
+For a shorter list of current Claude models, use `cursor-worker --models --family anthropic --latest`. This shows the newest available generation of each Claude line and preserves its listed variants. The filter only affects catalog output.
+
 Profiles pin generations and resolve only against the signed-in account's catalog. `--models` discovers new generations. Use an exact `--model` or edit the profile to adopt one. Missing, ambiguous or unconfirmed variants stop the run. For Composer 2.5 the wrapper passes the documented `[fast=false]` pin when its base ID is listed. Cursor CLI validates that pin. [Cursor CLI options](https://cursor.com/docs/cli/overview), [model parameters](https://cursor.com/docs/subagents).
 
 | Family | Default profile |

@@ -182,10 +182,12 @@ def select_model(catalog, profile, family, exact=None, effort=None, speed=None, 
     return candidates[0]
 
 
-def catalog_overview(catalog):
-    for family in FAMILIES:
-        models = [m for m in catalog.values() if m.family == family and not m.routing]
-        yield f"{family}:"
+def catalog_overview(catalog, *, family=None, latest=False):
+    for group in (family,) if family else FAMILIES:
+        models = [m for m in catalog.values() if m.family == group and not m.routing]
+        if latest:
+            models = latest_generations(models)
+        yield f"{group}:"
         for model in sorted(models, key=lambda m: (generation(m), m.id), reverse=True):
             fields = [
                 "effort=" + (model.effort or "?"),
@@ -198,7 +200,7 @@ def catalog_overview(catalog):
                 fields.append("max-mode")
             yield f"  {model.id}  {model.label}  [{', '.join(fields)}]"
     other = [m for m in catalog.values() if m.family is None or m.routing]
-    if other:
+    if other and not family and not latest:
         yield "other (not selectable by this wrapper):"
         for model in sorted(other, key=lambda m: m.id):
             yield f"  {model.id}  {model.label}"
@@ -207,3 +209,20 @@ def catalog_overview(catalog):
 def generation(model):
     version = VERSION.search(model.base)
     return tuple(map(int, re.split(r"[.-]", version[0]))) if version else ()
+
+
+def model_line(model):
+    if model.family == "anthropic":
+        for line in ("haiku", "sonnet", "opus", "fable"):
+            if line in model.tokens:
+                return line
+        return model.base
+    return model.family
+
+
+def latest_generations(models):
+    newest = {}
+    for model in models:
+        line = model_line(model)
+        newest[line] = max(newest.get(line, ()), generation(model))
+    return [model for model in models if generation(model) == newest[model_line(model)]]

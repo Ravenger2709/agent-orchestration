@@ -51,6 +51,7 @@ TASK_MAX_BYTES = 400_000
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--models", action="store_true", help="list account variants; never start a model")
+    parser.add_argument("--latest", action="store_true", help="with --models, keep the newest generation in each model line")
     parser.add_argument("--auth", choices=AUTH_SOURCES, help="login or use a Cursor API key from the environment or private file")
     parser.add_argument("-C", "--cwd", type=Path, help="existing workspace")
     parser.add_argument("--family", choices=FAMILIES)
@@ -67,9 +68,11 @@ def arguments(argv):
     parser.add_argument("prompt", nargs="?", help="task text")
     args = parser.parse_args(argv)
     if args.models:
-        if any((args.family, args.model, args.effort, args.speed, args.context, args.role, args.mode,
+        if any((args.model, args.effort, args.speed, args.context, args.role, args.mode,
                 args.timeout is not None, args.attempts != 1, args.resume, args.file, args.prompt is not None)):
-            parser.error("--models accepts workspace and auth options only")
+            parser.error("--models accepts workspace, auth and catalog filters only")
+    elif args.latest:
+        parser.error("--latest requires --models")
     elif bool(args.file) == bool(args.prompt):
         parser.error("provide either a task file or a nonempty prompt")
     if args.model is not None and not MODEL_ID.fullmatch(args.model):
@@ -262,7 +265,8 @@ def execute(args, config, state, cli):
     if args.models:
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=state) as directory:
             env = child_env(Path(directory) / "config", data, "read", workspace, auth_source)
-            for line in catalog_overview(available_models(cli, workspace, env, config, auth_source)):
+            catalog = available_models(cli, workspace, env, config, auth_source)
+            for line in catalog_overview(catalog, family=args.family, latest=args.latest):
                 print(line)
         return 0
 
