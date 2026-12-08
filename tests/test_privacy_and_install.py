@@ -280,6 +280,56 @@ class InstallTest(unittest.TestCase):
         self.assertIn("delegation from an external worker is disabled", recursive.stderr)
         self.assertEqual(json.loads(args_file.read_text()), again)
 
+    def test_agy_wrapper_read_only_extra_add_dirs_and_minimal_path(self):
+        self.install("--antigravity")
+        evidence = self.workspace / "evidence"
+        evidence.mkdir()
+        user_bin = self.home / ".local" / "bin"
+        fake_agy = user_bin / "agy"
+        fake_agy.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "if args == ['models']:\n"
+            "    print('claude-opus-5-5-high\\tClaude Opus 5.5 (High)')\n"
+            "    sys.exit(0)\n"
+            "Path(os.environ['AGY_TEST_ARGS']).write_text(json.dumps(args))\n"
+            "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'audit ok'}}))\n"
+        )
+        fake_agy.chmod(0o755)
+        args_file = self.workspace / "args_ro.json"
+        env = {**self.env, "PATH": "/usr/bin:/bin", "AGY_TEST_ARGS": str(args_file)}
+        res = self.command(
+            str(self.bin / "agy-agent"),
+            "-C", str(self.workspace),
+            "--add-dir", str(evidence),
+            "--add-dir", str(self.workspace),
+            "--read-only",
+            "--model", "claude-opus-5-5-high",
+            "--timeout", "0",
+            "Audit architecture",
+            env=env,
+        )
+        self.assertIn("audit ok", res.stdout)
+        args = json.loads(args_file.read_text())
+        self.assertEqual(args[args.index("--model") + 1], "claude-opus-5-5-high")
+        self.assertEqual(args[args.index("--mode") + 1], "accept-edits")
+        self.assertEqual(args[args.index("--print-timeout") + 1], "0")
+        add_dirs = [args[i + 1] for i, token in enumerate(args) if token == "--add-dir"]
+        self.assertEqual(add_dirs, [str(self.workspace.resolve()), str(evidence.resolve())])
+        prompt = args[args.index("-p") + 1]
+        self.assertIn("СТРОГИЙ READ-ONLY АУДИТ", prompt)
+        self.assertIn(str(evidence.resolve()), prompt)
+
+        missing = self.command(
+            str(self.bin / "agy-agent"), "-C", str(self.workspace),
+            "--add-dir", str(self.workspace / "missing-dir"), "Audit",
+            env=env, check=False,
+        )
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("additional directory not found", missing.stderr)
+
     @unittest.skipUnless(shutil.which("jq"), "claude-ask requires jq")
     def test_claude_uses_one_explicit_account_and_stops_on_http_429(self):
         self.install("--claude")

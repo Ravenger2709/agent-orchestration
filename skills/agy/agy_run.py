@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,21 @@ WORKER_SCOPE = (
 
 def cli_home() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def agy_executable() -> str:
+    if shutil.which("agy"):
+        return "agy"
+    return shutil.which(str(Path.home() / ".local" / "bin" / "agy")) or "agy"
+
+
+def read_only_scope(allowed_dirs: list[Path]) -> str:
+    dirs = ", ".join(str(d) for d in allowed_dirs)
+    return (
+        "СТРОГИЙ READ-ONLY АУДИТ: не изменяй файлы и НЕ вызывай Bash / run_command / терминал "
+        "(в print-режиме со sandbox вызов Bash немедленно обрывает сессию). "
+        f"Читай файлы только внутри разрешённых директорий ({dirs}) через read_file и read-only MCP."
+    )
 
 
 def check_permissions() -> None:
@@ -67,7 +83,7 @@ def available_models() -> dict[str, str]:
 
     try:
         result = subprocess.run(
-            ["agy", "models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            [agy_executable(), "models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=5, check=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -111,13 +127,15 @@ def resolve_agy_model(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-C", "--cwd", type=Path, default=Path.cwd(), help="project directory")
+    parser.add_argument("--add-dir", action="append", type=Path, default=[], help="extra workspace/evidence directory (repeatable)")
     parser.add_argument("--model", default=os.environ.get("AGY_MODEL") or None, help="explicit Antigravity model ID (or AGY_MODEL)")
     parser.add_argument("--family", choices=FAMILY_EFFORTS, default="neon")
     parser.add_argument("--effort", choices=EFFORTS)
-    parser.add_argument("--timeout", default="60m", help="Antigravity print timeout (default: 60m)")
+    parser.add_argument("--timeout", default="60m", help="Antigravity print timeout, e.g. 0 or 60m (default: 60m)")
     parser.add_argument("--conversation", help="resume a conversation by ID")
     parser.add_argument("-f", "--file", type=Path, help="read the task from a UTF-8 file")
     parser.add_argument("--advisor", action="store_true", help="ask for advice using the supplied context")
+    parser.add_argument("--read-only", action="store_true", help="read-only audit without Bash or edits (avoids sandbox Bash denials)")
     parser.add_argument("--models", action="store_true", help="show the selected model and available model IDs")
     parser.add_argument("prompt", nargs="?")
     args = parser.parse_args(argv)
@@ -141,6 +159,13 @@ def main(argv: list[str] | None = None) -> int:
     cwd = args.cwd.expanduser().resolve()
     if not cwd.is_dir():
         parser.error(f"project directory not found: {cwd}")
+    allowed_dirs = [cwd]
+    for raw_dir in args.add_dir:
+        extra = raw_dir.expanduser().resolve()
+        if not extra.is_dir():
+            parser.error(f"additional directory not found: {extra}")
+        if extra not in allowed_dirs:
+            allowed_dirs.append(extra)
     prompt = args.prompt or ""
     if args.file:
         try:
@@ -151,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("provide a prompt or -f FILE")
     if args.advisor:
         prompt = f"{ADVISOR}\n\n{prompt}\n\n{ADVISOR}"
+    elif args.read_only:
+        prompt = f"{read_only_scope(allowed_dirs)}\n\n{prompt}"
     prompt = f"{WORKER_SCOPE}\n\n{prompt}"
     model = args.model or resolve_agy_model(args.family, effort)
 
@@ -160,11 +187,13 @@ def main(argv: list[str] | None = None) -> int:
         fd, log = tempfile.mkstemp(prefix=time.strftime("cli-%Y%m%d_%H%M%S-"), suffix=".log", dir=log_dir)
         os.close(fd)
         command = [
-            "agy", "--mode", "plan" if args.advisor else "accept-edits", "--sandbox",
+            agy_executable(), "--mode", "plan" if args.advisor else "accept-edits", "--sandbox",
             "--disable-slash-commands", "-p", prompt, "--model", model,
-            "--add-dir", str(cwd), "--print-timeout", args.timeout, "--log-file", log,
+            "--print-timeout", args.timeout, "--log-file", log,
             "--output-format", "stream-json",
         ]
+        for directory in allowed_dirs:
+            command += ["--add-dir", str(directory)]
         if args.conversation:
             command += ["--conversation", args.conversation]
         with subprocess.Popen(
