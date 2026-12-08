@@ -46,10 +46,11 @@ def main(args):
     using_key = options.get("expect_key", False)
     assert os.environ.get("CURSOR_API_KEY") == ("FAKE_CURSOR_KEY" if using_key else None)
     assert "--api-key" not in args
-    assert not set(args).intersection({"--force", "--yolo", "--trust", "--approve-mcps"})
+    assert not set(args).intersection({"--force", "--yolo", "--approve-mcps", "--exclude-workspace-context"})
     assert {"--disable-project-configs", "--disable-auto-update"}.issubset(args)
     assert "Shell(*)" in config["permissions"]["deny"]
     if args[-1:] == ["models"]:
+        assert "--trust" not in args
         if options.get("case") == "auth":
             print("Authentication required " + os.environ.get("CURSOR_API_KEY", ""), file=sys.stderr)
             return 1
@@ -59,6 +60,8 @@ def main(args):
             print(f"  {model} - {label}{suffix}")
         print("\nTip: use --model")
         return 0
+
+    assert ("--trust" in args) == bool(options.get("expect_trust", False))
 
     guard = Path(args[args.index("--plugin-dir") + 1])
     hooks = json.loads((guard / "hooks/hooks.json").read_text())["hooks"]
@@ -76,6 +79,14 @@ def main(args):
     if task_case == "limit":
         print(f"429: rate limit {SECRET}", file=sys.stderr, flush=True)
         return 1
+    if options.get("require_trust") and "--trust" not in args:
+        print("Workspace Trust Required\n  Pass --trust, --yolo, or -f if you trust this directory",
+              file=sys.stderr, flush=True)
+        return 1
+    if options.get("sandbox_unavailable") and args[args.index("--sandbox") + 1] == "enabled":
+        print("Error: Sandbox mode is enabled but not available on this system. Sandbox failed to start.",
+              file=sys.stderr, flush=True)
+        return 1
     if task_case == "limit-event":
         send("error", message=f"usage limit: {SECRET}")
         return 0
@@ -83,7 +94,8 @@ def main(args):
         return 0
 
     reported_key = not using_key if task_case == "wrong-auth" else using_key
-    send("system", "init", model="Auto" if task_case == "wrong-model" else catalog[model],
+    reported_model = "Auto" if task_case == "wrong-model" else options.get("init_model", catalog[model])
+    send("system", "init", model=reported_model,
          apiKeySource="env" if reported_key else "login")
     if task_case == "timeout":
         child = subprocess.Popen([sys.executable, "-c", """

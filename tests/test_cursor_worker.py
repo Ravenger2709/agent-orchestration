@@ -406,6 +406,272 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertIn("signed-in account", result.stderr)
         self.assertFalse(self.calls())
 
+    def test_catalog_infers_standard_for_paired_and_single_tier_models(self):
+        self.options(catalog={
+            "claude-opus-5-5-high": "Claude Opus 5.5 1M High",
+            "claude-opus-5-5-high-fast": "Claude Opus 5.5 1M High Fast",
+            "claude-sonnet-5-5-high": "Claude Sonnet 5.5 High",
+            "gemini-4-neon-high": "Gemini 4 Neon High",
+            "gpt-5.4-low": "GPT-5.4 1M Low",
+            "gpt-5.4-high": "GPT-5.4 1M High",
+            "gpt-5.4-high-fast": "GPT-5.4 High Fast",
+        })
+        catalog = self.worker("--models")
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        self.assertIn("claude-opus-5-5-high  Claude Opus 5.5 1M High  [effort=high, speed=standard, context=1m]", catalog.stdout)
+        self.assertIn("claude-sonnet-5-5-high  Claude Sonnet 5.5 High  [effort=high, speed=standard, context=?]", catalog.stdout)
+        self.assertIn("gemini-4-neon-high  Gemini 4 Neon High  [effort=high, speed=standard, context=?]", catalog.stdout)
+        self.assertIn("gpt-5.4-low  GPT-5.4 1M Low  [effort=low, speed=standard, context=1m, extended]", catalog.stdout)
+
+        for family, model_id in (
+            ("anthropic", "claude-opus-5-5-high"),
+            ("anthropic", "claude-sonnet-5-5-high"),
+            ("google", "gemini-4-neon-high"),
+            ("openai", "gpt-5.4-low"),
+        ):
+            with self.subTest(family=family, model_id=model_id):
+                result = self.worker("--family", family, "--model", model_id, "Inspect code")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(model_id, result.stderr)
+
+        fast_without_flag = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high-fast", "Inspect code")
+        self.assertNotEqual(fast_without_flag.returncode, 0)
+        self.assertIn("Pass --speed fast explicitly", fast_without_flag.stderr)
+
+        # Base profile must still refuse opt-in extended context on gpt-5.4 when non-1m exists.
+        self.config.write_text(json.dumps({"profiles": {
+            "openai": {"base": "gpt-5.4", "effort": "low", "speed": "standard"}
+        }}))
+        extended_profile = self.worker("--family", "openai", "Inspect code")
+        self.assertNotEqual(extended_profile.returncode, 0)
+        extended_opt_in = self.worker("--family", "openai", "--context", "1m", "Inspect code")
+        self.assertEqual(extended_opt_in.returncode, 0, extended_opt_in.stderr)
+
+    def test_invisible_zero_width_characters_do_not_drop_models_or_break_confirmation(self):
+        self.options(catalog={
+            "grok-4.7-high": "Grok 4.7 High",
+            "grok-4.7-high-fast": "Grok 4.7 High Fast\u200b\u200b",
+        })
+        catalog = self.worker("--models", "--family", "grok")
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        self.assertIn("grok-4.7-high-fast  Grok 4.7 High Fast  [effort=high, speed=fast, context=?]", catalog.stdout)
+        self.assertNotIn("\u200b", catalog.stdout)
+        result = self.worker("--family", "grok", "--model", "grok-4.7-high-fast", "--speed", "fast", "Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_anthropic_profile_prefers_non_thinking_over_thinking_duplicate(self):
+        self.options(catalog={
+            "claude-haiku-5-5-low": "Claude Haiku 5.5 Low No Thinking",
+            "claude-haiku-5-5-thinking-low": "Claude Haiku 5.5 Low",
+        })
+        default = self.worker("--family", "anthropic", "Inspect code")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertIn("claude-haiku-5-5-low", default.stderr)
+        thinking = self.worker("--family", "anthropic", "--model", "claude-haiku-5-5-thinking-low", "Inspect code")
+        self.assertEqual(thinking.returncode, 0, thinking.stderr)
+        self.assertIn("claude-haiku-5-5-thinking-low", thinking.stderr)
+
+    def test_native_1m_default_profile_works_without_extra_context_flag(self):
+        self.options(catalog={
+            "gpt-5.6-luna-low": "GPT-5.6 Luna 1M Low",
+            "gpt-5.6-luna-low-fast": "GPT-5.6 Luna 1M Low Fast",
+        })
+        result = self.worker("--family", "openai", "Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gpt-5.6-luna-low", result.stderr)
+        wrong_ctx = self.worker("--family", "openai", "--model", "gpt-5.6-luna-low", "--context", "200k", "Inspect code")
+        self.assertNotEqual(wrong_ctx.returncode, 0)
+        self.assertIn("does not match --context 200k", wrong_ctx.stderr)
+
+    def test_effort_none_is_supported(self):
+        self.options(catalog={
+            "gpt-6.1-terra-none": "GPT-6.1 Terra None",
+            "gpt-6.1-terra-none-fast": "GPT-6.1 Terra None Fast",
+        })
+        catalog = self.worker("--models", "--family", "openai")
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        self.assertIn("gpt-6.1-terra-none  GPT-6.1 Terra None  [effort=none, speed=standard, context=?]", catalog.stdout)
+        result = self.worker("--family", "openai", "--model", "gpt-6.1-terra-none", "--effort", "none", "Inspect code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_latest_catalog_groups_lines_across_all_families(self):
+        self.options(catalog={
+            "grok-4.7-high": "Grok 4.7 High",
+            "cursor-grok-4.6-high": "Grok 4.6",
+            "gpt-6.2-sol-high": "GPT-6.2 Sol High",
+            "gpt-6.1-sol-high": "GPT-6.1 Sol High",
+            "gpt-6.1-terra-high": "GPT-6.1 Terra High",
+            "gpt-5.6-terra-high": "GPT-5.6 Terra 1M High",
+            "gpt-5.4-mini-low": "GPT-5.4 Mini Low",
+            "gpt-5-mini": "GPT-5 Mini",
+            "claude-opus-5-5-high": "Claude Opus 5.5 1M High",
+            "claude-4.6-opus-high": "Claude Opus 4.6 1M",
+            "gemini-4-neon-high": "Gemini 4 Neon High",
+            "gemini-3.8-flash-low": "Gemini 3.8 Flash Low",
+            "gemini-3.5-flash": "Gemini 3.5 Flash",
+        })
+        result = self.worker("--models", "--latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for kept in ("grok-4.7-high", "gpt-6.2-sol-high", "gpt-6.1-terra-high", "gpt-5.4-mini-low",
+                     "claude-opus-5-5-high", "gemini-4-neon-high", "gemini-3.8-flash-low"):
+            self.assertIn(f"  {kept}  ", result.stdout)
+        for dropped in ("cursor-grok-4.6-high", "gpt-6.1-sol-high", "gpt-5.6-terra-high", "gpt-5-mini",
+                        "claude-4.6-opus-high", "gemini-3.5-flash"):
+            self.assertNotIn(f"  {dropped}  ", result.stdout)
+
+    def test_exact_model_rejection_reports_specific_reason(self):
+        self.options(catalog={
+            "claude-opus-5-5-high": "Claude Opus 5.5 1M High",
+            "claude-opus-5-5-high-fast": "Claude Opus 5.5 1M High Fast",
+            "auto": "Auto",
+        })
+        checks = (
+            (("--family", "grok", "--model", "claude-opus-5-5-high"), "belongs to family 'anthropic'"),
+            (("--family", "anthropic", "--model", "claude-opus-5-5-high-fast"), "Pass --speed fast explicitly"),
+            (("--family", "anthropic", "--model", "claude-opus-5-5-high", "--effort", "low"), "does not match --effort low"),
+            (("--family", "anthropic", "--model", "claude-opus-5-5-high", "--context", "200k"), "does not match --context 200k"),
+            (("--family", "anthropic", "--model", "auto"), "automatic routing"),
+        )
+        for flags, expected in checks:
+            with self.subTest(flags=flags):
+                result = self.worker(*flags, "Inspect code")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+        self.assertFalse(self.calls())
+
+    def test_resume_works_with_exact_native_1m_model(self):
+        self.options(catalog={
+            "claude-opus-5-5-high": "Claude Opus 5.5 1M High",
+            "claude-opus-5-5-high-fast": "Claude Opus 5.5 1M High Fast",
+        })
+        first = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "--role", "reviewer", "Review")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        run = self.runs()[0]
+        self.assertEqual(run["model"], "claude-opus-5-5-high")
+        self.assertEqual(run["speed"], "standard")
+        self.assertEqual(run["context"], "1m")
+        second = self.worker("--resume", run["run_id"], "Check edge case")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_workspace_trust_requires_explicit_flag_or_trusted_workspaces_config(self):
+        self.options(require_trust=True)
+        denied = self.worker("Inspect code")
+        self.assertEqual(denied.returncode, 77, denied.stderr)
+        self.assertIn("trusted_workspaces", denied.stderr)
+        self.assertIn("--trust", denied.stderr)
+
+        self.options(require_trust=True, expect_trust=True)
+        allowed = self.worker("--trust", "Inspect code")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sum("--trust" in call["args"] for call in calls), 1)
+
+    def test_trusted_workspaces_covers_nested_worktrees_and_excludes_siblings(self):
+        projects = self.root / "projects"
+        worktree = projects / ".git-worktree-storage" / "demo-wt"
+        sibling = self.root / "projects_other"
+        worktree.mkdir(parents=True)
+        sibling.mkdir(parents=True)
+        self.config.write_text(json.dumps({"trusted_workspaces": [str(projects)]}))
+
+        self.options(require_trust=True, expect_trust=True)
+        inside = self.worker("Inspect code", cwd=worktree)
+        self.assertEqual(inside.returncode, 0, inside.stderr)
+
+        self.options(require_trust=True, expect_trust=False)
+        outside = self.worker("Inspect code", cwd=sibling)
+        self.assertEqual(outside.returncode, 77, outside.stderr)
+
+    def test_trust_rejects_sensitive_and_top_level_directories(self):
+        for unsafe in (Path("/"), Path.home(), Path("/tmp"), Path.home() / ".config"):
+            with self.subTest(unsafe=str(unsafe)):
+                self.config.write_text(json.dumps({"trusted_workspaces": [str(unsafe)]}))
+                bad_cfg = self.worker("Inspect code")
+                self.assertNotEqual(bad_cfg.returncode, 0)
+                self.assertIn("Invalid Cursor worker configuration", bad_cfg.stderr)
+        self.config.write_text("{}")
+        for unsafe in (Path("/"), Path.home(), Path("/tmp")):
+            with self.subTest(cli_unsafe=str(unsafe)):
+                bad_flag = self.worker("--trust", "Inspect code", cwd=unsafe)
+                self.assertNotEqual(bad_flag.returncode, 0)
+                self.assertIn("Refusing to trust", bad_flag.stderr)
+        self.assertFalse(self.calls())
+
+    def test_unreadable_workspace_is_rejected_before_dispatch(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses chmod 000")
+        locked = self.root / "unreadable"
+        locked.mkdir()
+        locked.chmod(0o000)
+        self.addCleanup(lambda: locked.chmod(0o700))
+        result = self.worker("Inspect code", cwd=locked)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not readable", result.stderr)
+        self.assertFalse(self.calls())
+
+    def test_sandbox_unavailable_is_diagnosed_and_allowlist_override_keeps_denials(self):
+        self.options(sandbox_unavailable=True)
+        failed = self.worker("Inspect code")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("sandbox mode is enabled but unavailable", failed.stderr.lower())
+        self.assertEqual(self.runs()[0]["status"], "sandbox")
+
+        self.config.write_text(json.dumps({"sandbox": "disabled"}))
+        ok = self.worker("Inspect code")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        disabled_call = next(c for c in self.calls() if c["args"][c["args"].index("--sandbox") + 1] == "disabled")
+        self.assertEqual(disabled_call["config"]["sandbox"]["mode"], "disabled")
+        self.assertEqual(disabled_call["config"]["approvalMode"], "allowlist")
+        self.assertIn("Shell(*)", disabled_call["config"]["permissions"]["deny"])
+        self.assertIn("Mcp(*:*)", disabled_call["config"]["permissions"]["deny"])
+
+        self.config.write_text(json.dumps({"sandbox": "invalid"}))
+        bad = self.worker("Inspect code")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("Invalid Cursor worker configuration", bad.stderr)
+
+    def test_runtime_parameterized_display_name_confirmation(self):
+        catalog = {
+            "claude-opus-5-5-high": "Claude Opus 5.5 1M High",
+            "claude-opus-5-5-high-fast": "Claude Opus 5.5 1M High Fast",
+            "claude-opus-5-5-medium": "Claude Opus 5.5 1M",
+        }
+        # Cursor omits single-value native 1M from runtime displayName ("Claude Opus 5.5 High").
+        self.options(catalog=catalog, init_model="Claude Opus 5.5 High")
+        ok = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "Inspect code")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        # With maxMode=false, Cursor clamps 1M catalog models to non-MaxMode context (e.g. 300K).
+        self.options(catalog=catalog, init_model="Claude Opus 5.5 300K High")
+        ok_clamped = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "Inspect code")
+        self.assertEqual(ok_clamped.returncode, 0, ok_clamped.stderr)
+        clamped_run = max(self.runs(), key=lambda r: r["run_id"] if r["model"] == "claude-opus-5-5-high" else "")
+        resumed_clamped = self.worker("--resume", clamped_run["run_id"], "Continue")
+        self.assertEqual(resumed_clamped.returncode, 0, resumed_clamped.stderr)
+
+        # Explicit --context 1m must reject a downgraded 300K runtime session.
+        explicit_1m = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "--context", "1m", "Inspect code")
+        self.assertNotEqual(explicit_1m.returncode, 0)
+        self.assertIn("300K", explicit_1m.stderr)
+
+        # Must reject an unexpected larger context (e.g. 2M > 1M).
+        self.options(catalog=catalog, init_model="Claude Opus 5.5 2M High")
+        larger_ctx = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "Inspect code")
+        self.assertNotEqual(larger_ctx.returncode, 0)
+
+        # Default effort omitted in catalog ("Claude Opus 5.5 1M") may appear at runtime ("Claude Opus 5.5 Medium").
+        self.options(catalog=catalog, init_model="Claude Opus 5.5 Medium")
+        ok_med = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-medium", "Inspect code")
+        self.assertEqual(ok_med.returncode, 0, ok_med.stderr)
+
+        # Must still reject a Fast runtime name when Standard was requested.
+        self.options(catalog=catalog, init_model="Claude Opus 5.5 300K High Fast")
+        wrong_speed = self.worker("--family", "anthropic", "--model", "claude-opus-5-5-high", "Inspect code")
+        self.assertNotEqual(wrong_speed.returncode, 0)
+        self.assertIn("did not confirm", wrong_speed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

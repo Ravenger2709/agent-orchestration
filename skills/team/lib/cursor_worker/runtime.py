@@ -10,11 +10,12 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .models import WorkerError
+from .models import WorkerError, clean_display, context_size, extract_context, strip_context
 
 WORKER_ENV = "AGENT_ORCHESTRATION_WORKER"
 RUN_ID = re.compile(r"[a-f0-9]{32}")
@@ -47,6 +48,7 @@ AUTH = re.compile(
     re.IGNORECASE,
 )
 PERMISSION = re.compile(r"not trusted|workspace trust|approval required|permission denied", re.IGNORECASE)
+SANDBOX = re.compile(r"sandbox mode is enabled but not available|sandbox failed to start", re.IGNORECASE)
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 POLICY = {
     "version": 1,
@@ -62,6 +64,8 @@ PROTECTED = (
     ".env*", "**/.env*", "**/*.key", "**/*.pem", "**/*.p12", ".ssh/**", "**/.ssh/**",
     ".aws/**", "**/.aws/**", ".netrc", "**/.netrc",
 )
+SENSITIVE_HOME_DIRS = (".config", ".cursor", ".claude", ".codex", ".gemini", ".aws", ".ssh", ".gnupg")
+SYSTEM_ROOTS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run", "/root")
 ENV_NAMES = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "TZ", "TMPDIR",
              "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
              "SYSTEMROOT", "APPDATA", "LOCALAPPDATA"}
@@ -86,6 +90,37 @@ def read_policy(path):
 
 def workspace_root(workspace):
     return next((p for p in (workspace, *workspace.parents) if (p / ".git").exists()), workspace)
+
+
+def is_safe_trust_root(path):
+    resolved = path.expanduser().resolve()
+    home = Path.home().resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    if resolved in {Path("/"), home, temp_root, Path("/tmp"), Path("/var"), Path("/var/tmp")} or home.is_relative_to(resolved):
+        return False
+    for system_dir in SYSTEM_ROOTS:
+        if resolved.is_relative_to(Path(system_dir)):
+            return False
+    for folder in SENSITIVE_HOME_DIRS:
+        if resolved.is_relative_to(home / folder):
+            return False
+    return True
+
+
+def validate_workspace(workspace):
+    if not workspace.is_dir():
+        raise WorkerError("The workspace does not exist or is not a directory.")
+    try:
+        with os.scandir(workspace) as entries:
+            next(entries, None)
+    except OSError:
+        raise WorkerError("The workspace directory is not readable.") from None
+
+
+def is_trusted_workspace(workspace, trusted_roots):
+    if not trusted_roots or not is_safe_trust_root(workspace):
+        return False
+    return any(workspace.is_relative_to(Path(root)) for root in trusted_roots)
 
 
 def user_config_dir():
@@ -115,7 +150,7 @@ def cursor_api_key(credential):
     return key
 
 
-def child_env(config, data, mode, workspace, auth_source):
+def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled"):
     # Keep the effective billing team and all user denials. Isolate writable
     # model preferences and ignore any permission grants from workspace config.
     native = Path(os.environ.get("CURSOR_CONFIG_DIR") or (
@@ -157,7 +192,11 @@ def child_env(config, data, mode, workspace, auth_source):
     allow = ["Read(**)"]
     if mode == "edit":
         allow.append("Write(**)")
-    policy = {**POLICY, "permissions": {"allow": allow, "deny": deny}}
+    policy = {
+        **POLICY,
+        "sandbox": {**POLICY["sandbox"], "mode": sandbox},
+        "permissions": {"allow": allow, "deny": deny},
+    }
     if team_scope:
         policy["authInfo"] = team_scope
     write_json(config / "cli-config.json", policy)
@@ -182,6 +221,8 @@ def diagnostic(output):
         return "limit"
     if AUTH.search(output):
         return "authentication"
+    if SANDBOX.search(output):
+        return "sandbox"
     if PERMISSION.search(output):
         return "permission"
     return None
@@ -266,11 +307,13 @@ class StopRun(Exception):
 
 
 class Status:
-    def __init__(self, log, expected_model, mode, unique_label, expected_session=None, *, auth_source="login"):
+    def __init__(self, log, expected_model, mode, allowed_names, expected_session=None, *,
+                 auth_source="login", requested_context=None):
         self.log = log
         self.expected_model = expected_model
         self.expected_auth = auth_source
-        self.unique_label = unique_label
+        self.requested_context = requested_context
+        self.allowed_names = frozenset(allowed_names)
         self.allowed_tools = EDIT_LABELS if mode == "edit" else READ_LABELS
         self.expected_session = expected_session
         self.session = None
@@ -308,7 +351,9 @@ class Status:
         if kind == "system" and subtype == "init":
             self.model = row.get("model")
             self.auth = row.get("apiKeySource")
-            self.event("init")
+            reported_model = clean_display(self.model)[:160] if isinstance(self.model, str) else None
+            reported_auth = self.auth if isinstance(self.auth, str) and len(self.auth) <= 32 else None
+            self.event("init", model=reported_model, auth_source=reported_auth)
             if not self.confirmed(self.expected_model):
                 raise StopRun("model-unconfirmed")
         elif kind == "assistant" and "timestamp_ms" in row and "model_call_id" not in row:
@@ -340,8 +385,29 @@ class Status:
     def confirmed(self, model):
         if self.auth != self.expected_auth or not isinstance(self.model, str):
             return False
-        return (self.model.casefold() in {model.id.casefold(), model.command_id.casefold()}
-                or self.unique_label and self.model.casefold() == model.label.casefold())
+        reported = " ".join(clean_display(self.model).split()).casefold()
+        if reported in {model.id.casefold(), model.command_id.casefold()}:
+            return True
+        reported_ctx = extract_context(reported)
+        if self.requested_context is not None:
+            if reported_ctx is not None and reported_ctx != self.requested_context:
+                return False
+            return reported in self.allowed_names
+        if reported in self.allowed_names:
+            return True
+        if reported_ctx is not None:
+            reported_tokens = context_size(reported_ctx)
+            expected_tokens = context_size(model.context) if model.context else None
+            if reported_tokens is None:
+                return False
+            if expected_tokens is not None and reported_tokens > expected_tokens:
+                return False
+            if expected_tokens is None and reported_tokens >= 500_000:
+                return False
+            stripped = strip_context(reported).casefold()
+            if stripped in self.allowed_names:
+                return True
+        return False
 
     def finish(self, returncode, model, proof):
         if self.streamed:

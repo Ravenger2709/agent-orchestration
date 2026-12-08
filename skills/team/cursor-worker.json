@@ -1,5 +1,7 @@
 {
   "auth": "login",
+  "sandbox": "enabled",
+  "trusted_workspaces": [],
   "max_parallel": 2,
   "max_attempts": 2,
   "timeout": 900,

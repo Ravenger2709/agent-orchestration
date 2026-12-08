@@ -14,17 +14,19 @@ from pathlib import Path
 
 from .models import (
     CONTEXT, EFFORTS, FAMILIES, MODEL_ID, SPEEDS, WorkerError,
-    catalog_overview, parse_catalog, select_model,
+    catalog_overview, clean_display, confirmed_display_names, parse_catalog, select_model,
 )
 from .runtime import (
     RUN_ID, SESSION_ID, WORKER_ENV, Interrupted, Status, StopRun, child_env, diagnostic,
-    handle_signals, lock_any, private_dir, private_open, run_stream, workspace_root,
-    user_config_dir, write_guard_plugin, write_json,
+    handle_signals, is_safe_trust_root, is_trusted_workspace, lock_any, private_dir,
+    private_open, run_stream, user_config_dir, validate_workspace, workspace_root,
+    write_guard_plugin, write_json,
 )
 
 DEFAULTS = Path(__file__).resolve().parents[2] / "cursor-worker.json"
 ROLES = ("architect", "developer", "researcher", "reviewer", "tester")
 AUTH_SOURCES = {"login": "login", "api-key": "env"}
+SANDBOX_MODES = ("enabled", "disabled")
 GUARD_FLAGS = ("--disable-project-configs", "--disable-auto-update")
 READ_TOOLS = ("read_tool_call", "glob_tool_call", "grep_tool_call", "ls_tool_call")
 EDIT_TOOLS = ("edit_tool_call",)
@@ -32,7 +34,14 @@ LIMITS = {"max_parallel": 16, "max_attempts": 5, "timeout": 86400, "catalog_time
 MESSAGES = {
     "limit": "Cursor reported a usage, spending or rate limit. No automatic retry or account change.",
     "authentication": "Cursor CLI could not authenticate using the selected method.",
-    "permission": "Cursor CLI reported a workspace trust or permission error.",
+    "permission": (
+        "Cursor CLI reported a workspace trust or permission error. "
+        "For trusted project directories, pass --trust or add the root directory to trusted_workspaces in cursor-worker.json."
+    ),
+    "sandbox": (
+        "Cursor CLI sandbox mode is enabled but unavailable on this system (for example due to AppArmor userns restrictions). "
+        "Enable host sandbox support or set \"sandbox\": \"disabled\" in cursor-worker.json (allowlist mode with shell/MCP denials remains active)."
+    ),
     "provider-error": "Cursor emitted an error event.",
     "process-error": "Cursor CLI exited with an error.",
     "invalid-stream": "Cursor did not produce a valid successful terminal result for this session.",
@@ -61,6 +70,8 @@ def arguments(argv):
     parser.add_argument("--context", help="listed context size, e.g. 200k")
     parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--mode", choices=("read", "edit"), help="read (default) or workspace edit")
+    parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Cursor CLI sandbox mode (enabled by default; disabled uses allowlist mode)")
+    parser.add_argument("--trust", action="store_true", help="trust this validated workspace directory for headless Cursor CLI")
     parser.add_argument("--timeout", type=int, help="maximum task duration in seconds")
     parser.add_argument("--attempts", type=int, default=1, help="local spawn attempts; never retry a dispatched task")
     parser.add_argument("--resume", metavar="RUN_ID")
@@ -68,7 +79,7 @@ def arguments(argv):
     parser.add_argument("prompt", nargs="?", help="task text")
     args = parser.parse_args(argv)
     if args.models:
-        if any((args.model, args.effort, args.speed, args.context, args.role, args.mode,
+        if any((args.model, args.effort, args.speed, args.context, args.role, args.mode, args.sandbox, args.trust,
                 args.timeout is not None, args.attempts != 1, args.resume, args.file, args.prompt is not None)):
             parser.error("--models accepts workspace, auth and catalog filters only")
     elif args.latest:
@@ -86,12 +97,14 @@ def read_config():
     explicit = os.environ.get("CURSOR_WORKER_CONFIG")
     path = Path(explicit).expanduser() if explicit else user_config_dir() / "cursor-worker.json"
     config = json.loads(DEFAULTS.read_text())
+    config.setdefault("trusted_workspaces", [])
+    config.setdefault("sandbox", "enabled")
     if not explicit and not path.exists():
         return config
 
     try:
         user = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(user, dict) or user.keys() - (LIMITS.keys() | {"profiles", "auth"}):
+        if not isinstance(user, dict) or user.keys() - (LIMITS.keys() | {"profiles", "auth", "sandbox", "trusted_workspaces"}):
             raise ValueError
         for key, maximum in LIMITS.items():
             value = user.get(key, config[key])
@@ -102,6 +115,23 @@ def read_config():
         if not isinstance(auth, str) or auth not in AUTH_SOURCES:
             raise ValueError
         config["auth"] = auth
+        sandbox = user.get("sandbox", config["sandbox"])
+        if not isinstance(sandbox, str) or sandbox not in SANDBOX_MODES:
+            raise ValueError
+        config["sandbox"] = sandbox
+        if "trusted_workspaces" in user:
+            raw_trusted = user["trusted_workspaces"]
+            if not isinstance(raw_trusted, list) or len(raw_trusted) > 64:
+                raise ValueError
+            trusted = []
+            for item in raw_trusted:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError
+                candidate = Path(item).expanduser()
+                if not candidate.is_absolute() or not is_safe_trust_root(candidate):
+                    raise ValueError
+                trusted.append(str(candidate.resolve()))
+            config["trusted_workspaces"] = trusted
         profiles = user.get("profiles", {})
         if not isinstance(profiles, dict) or profiles.keys() - FAMILIES.keys():
             raise ValueError
@@ -221,11 +251,12 @@ def available_models(cli, workspace, env, config, auth_source):
     return parse_catalog("\n".join(lines))
 
 
-def build_command(cli, workspace, model, mode, session, guard):
+def build_command(cli, workspace, model, mode, session, guard, *, trust=False, sandbox="enabled"):
     command = [cli, *GUARD_FLAGS, "--print", "--output-format", "stream-json",
                "--stream-partial-output", "--model", model, "--workspace", str(workspace),
-               "--sandbox", "enabled", "--exclude-workspace-context", "--single-turn",
-               "--plugin-dir", str(guard)]
+               "--sandbox", sandbox, "--single-turn", "--plugin-dir", str(guard)]
+    if trust:
+        command.append("--trust")
     tools = READ_TOOLS
     if mode == "read":
         command.extend(("--mode", "ask"))
@@ -259,8 +290,7 @@ def execute(args, config, state, cli):
     if parent and parent.get("auth_source", "login") != auth_source:
         raise WorkerError("Resume must use the original authentication method.")
     workspace = Path(parent.get("workspace") or args.cwd or Path.cwd()).expanduser().resolve()
-    if not workspace.is_dir():
-        raise WorkerError("The workspace does not exist or is not a directory.")
+    validate_workspace(workspace)
 
     if args.models:
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=state) as directory:
@@ -270,9 +300,16 @@ def execute(args, config, state, cli):
                 print(line)
         return 0
 
+    trust_workspace = bool(args.trust) or is_trusted_workspace(workspace, config["trusted_workspaces"])
+    if trust_workspace and not is_safe_trust_root(workspace):
+        raise WorkerError(
+            f"Refusing to trust sensitive or top-level directory '{workspace}'. Choose a project directory."
+        )
+
     family = parent.get("family") or args.family or "grok"
     role = parent.get("role") or args.role or "researcher"
     mode = parent.get("mode") or args.mode or "read"
+    sandbox = args.sandbox or config["sandbox"]
     session = parent.get("session")
     timeout = config["timeout"] if args.timeout is None else args.timeout
     if not 1 <= timeout <= LIMITS["timeout"] or not 1 <= args.attempts <= config["max_attempts"]:
@@ -295,7 +332,7 @@ def execute(args, config, state, cli):
                 [locks / f"session-{session}"], "This Cursor session is already running.",
             ))
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="config-", dir=state)))
-        env = child_env(directory / "cursor", data, mode, workspace, auth_source)
+        env = child_env(directory / "cursor", data, mode, workspace, auth_source, sandbox=sandbox)
         catalog = available_models(cli, workspace, env, config, auth_source)
         context = parent.get("context") if parent else args.context
         profile = config["profiles"][family]
@@ -306,17 +343,24 @@ def execute(args, config, state, cli):
             catalog, profile, family, exact,
             parent.get("effort") if parent else args.effort,
             parent.get("speed") if parent else args.speed, context,
-            allow_extended=context is not None,
+            allow_extended=context is not None or exact is not None,
         )
-        unique_label = sum(m.label.casefold() == model.label.casefold() for m in catalog.values()) == 1
+        allowed_names = confirmed_display_names(catalog, model)
         guard = directory / "guard-plugin"
         write_guard_plugin(guard)
-        return launch(cli, env, runs, workspace, family, role, mode, model, unique_label, parent,
-                      guard, task, timeout, args.attempts, auth_source=auth_source)
+        requested_context = (
+            parent.get("requested_context")
+            if parent
+            else (args.context if args.context is not None else (profile.get("context") if not exact else None))
+        )
+        return launch(cli, env, runs, workspace, family, role, mode, model, allowed_names, parent,
+                      guard, task, timeout, args.attempts, auth_source=auth_source,
+                      trust=trust_workspace, sandbox=sandbox, requested_context=requested_context)
 
 
-def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, parent,
-           guard, task, timeout, attempts, *, auth_source):
+def launch(cli, env, runs, workspace, family, role, mode, model, allowed_names, parent,
+           guard, task, timeout, attempts, *, auth_source, trust=False, sandbox="enabled",
+           requested_context=None):
     run_id = secrets.token_hex(16)
     proof = secrets.token_hex(8)
     run = private_dir(runs / run_id)
@@ -324,7 +368,7 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
         "run_id": run_id, "parent": parent.get("run_id"), "status": "running",
         "workspace": str(workspace), "family": family, "role": role, "mode": mode,
         "model": model.id, "effort": model.effort, "speed": model.speed, "context": model.context,
-        "session": None, "auth_source": auth_source,
+        "requested_context": requested_context, "session": None, "auth_source": auth_source,
     }
     write_json(run / "run.json", info)
     print(f"[cursor run {run_id}] {family} {model.id} · {role} · {mode}", file=sys.stderr, flush=True)
@@ -332,8 +376,10 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
     code = None
     with os.fdopen(private_open(run / "events.jsonl", os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w") as log:
         expected_session = parent.get("session")
-        progress = Status(log, model, mode, unique_label, expected_session, auth_source=auth_source)
-        command = build_command(cli, workspace, model.command_id, mode, expected_session, guard)
+        progress = Status(log, model, mode, allowed_names, expected_session,
+                          auth_source=auth_source, requested_context=requested_context)
+        command = build_command(cli, workspace, model.command_id, mode, expected_session, guard,
+                                trust=trust, sandbox=sandbox)
         state = "runtime-error"
         try:
             with tempfile.TemporaryFile() as prompt:
@@ -362,6 +408,10 @@ def launch(cli, env, runs, workspace, family, role, mode, model, unique_label, p
     message = authentication_message(auth_source) if state == "authentication" else MESSAGES.get(
         state, "Cursor task was interrupted."
     )
+    if state == "model-unconfirmed" and (progress.model is not None or progress.auth is not None):
+        got_model = clean_display(progress.model)[:120] if isinstance(progress.model, str) else "?"
+        got_auth = progress.auth if isinstance(progress.auth, str) and len(progress.auth) <= 32 else "?"
+        message = f"{message} (got model={got_model!r}, auth={got_auth!r})"
     print(f"[cursor run {run_id}] {message}", file=sys.stderr)
     return code or EXIT_CODES.get(state, 1)
 
