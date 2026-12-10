@@ -17,6 +17,7 @@ The main agent keeps the task context, assigns work, checks changes and accepts 
 | [cursor-composer](skills/cursor-composer/SKILL.md) | `cursor-worker --family composer` | Cursor, Composer models |
 | [cursor-google](skills/cursor-google/SKILL.md) | `cursor-worker --family google` | Cursor, Google models |
 | [agy](skills/agy/SKILL.md) | `agy-agent` | Google Antigravity |
+| [opencode](skills/opencode/SKILL.md) | `opencode-worker` | OpenCode (official Google AI Ultra Gemini 4 pool) |
 | [codex](skills/codex/SKILL.md) | `codex-agent` | OpenAI Codex |
 | [codex-review](skills/codex-review/SKILL.md) | `codex-review` | OpenAI Codex, optionally standalone Claude Code by explicit selection |
 | [claude](skills/claude/SKILL.md) | `claude-ask` | Claude Code |

@@ -10,15 +10,15 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMANDS = ("codex-agent", "codex-review", "claude-ask", "agy-agent", "cursor-worker")
+COMMANDS = ("codex-agent", "codex-review", "claude-ask", "agy-agent", "opencode-worker", "cursor-worker")
 AGENTS = {
     ".claude/skills": "claude",
     ".gemini/config/skills": "agy",
     ".agents/skills": "codex",
-    ".config/opencode/skills": None,
+    ".config/opencode/skills": "opencode",
 }
 SKILLS = {
-    "codex", "codex-review", "claude", "agy", "team", "cursor-grok", "cursor-openai",
+    "codex", "codex-review", "claude", "agy", "opencode", "team", "cursor-grok", "cursor-openai",
     "cursor-anthropic", "cursor-composer", "cursor-google",
 }
 
@@ -56,7 +56,7 @@ class InstallTest(unittest.TestCase):
         self.home.mkdir()
         self.env = {
             key: value for key, value in os.environ.items()
-            if not key.startswith(("CODEX_", "CLAUDE_", "ANTIGRAVITY_", "AGY_", "AGENT_ORCHESTRATION_"))
+            if not key.startswith(("CODEX_", "CLAUDE_", "ANTIGRAVITY_", "AGY_", "OPENCODE_", "AGENT_ORCHESTRATION_"))
             and key not in {"BIN_DIR", "XDG_CONFIG_HOME"}
         }
         self.env["HOME"] = str(self.home)

@@ -99,9 +99,9 @@ if [[ -d "$codex_legacy_dir" && ! -d "$codex_dir" ]]; then
   codex_dir="$codex_legacy_dir"
 fi
 
-skills=(codex codex-review claude agy cursor-grok cursor-openai cursor-anthropic cursor-composer cursor-google team)
-commands=(codex-agent codex-review claude-ask agy-agent cursor-worker)
-command_targets=(codex/codex_agent.py codex-review/bin/codex-review claude/scripts/ask.sh agy/agy_run.py team/bin/cursor-worker)
+skills=(codex codex-review claude agy opencode cursor-grok cursor-openai cursor-anthropic cursor-composer cursor-google team)
+commands=(codex-agent codex-review claude-ask agy-agent opencode-worker cursor-worker)
+command_targets=(codex/codex_agent.py codex-review/bin/codex-review claude/scripts/ask.sh agy/agy_run.py opencode/opencode_run.py team/bin/cursor-worker)
 
 if [[ -L "$store" || ( -e "$store" && ! -d "$store" ) ]]; then
   die "Store already exists at $store. Set AGENT_ORCHESTRATION_HOME to a different directory."
@@ -289,7 +289,7 @@ if (( codex )); then
   install_skills 'Codex' "$codex_dir" codex
 fi
 if (( opencode )); then
-  install_skills 'OpenCode' "$opencode_dir" ''
+  install_skills 'OpenCode' "$opencode_dir" opencode
 fi
 
 find_skill() {
