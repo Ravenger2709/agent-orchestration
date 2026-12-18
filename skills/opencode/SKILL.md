@@ -7,12 +7,13 @@ description: Внешний OpenCode CLI (бонусная квота Google AI 
 
 Запускай внешний OpenCode только по явной команде пользователя, в пределах указанной задачи, модели и числа исполнителей.
 
-OpenCode v2.5.1+ подключается к личному плану **Google AI Ultra** через официальный встроенный провайдер (`opencode` → `/connect` → **Google AI Ultra plan** или `opencode auth login`). Это даёт отдельный месячный пул моделей **Gemini 4 (Neon, Hydrogen, Carbon)** и **Gemini 3.5 Flash-Lite** без расхода основной квоты Google Antigravity. Не используй сторонние плагины и не переноси токены Antigravity или Cursor в OpenCode.
+OpenCode v2.5.1+ поддерживает официальный провайдер **Google AI Ultra plan** (`google-ai-plan/*`: **Gemini 4 Neon/Hydrogen/Carbon** и **3.5 Flash-Lite**, отдельный пул без расхода квоты Antigravity) и подписку **OpenCode Go** (`opencode-go/*`: `grok-4.7`, `gpt-6-luna`, `qwen4-max`, `deepseek-v4-pro`, `kimi-k3.1-pro`, `glm-5.4`, `minimax-m4`, `claude-haiku-5-5` и др.). Авторизация — через `opencode auth login` (или `/connect`). Не используй сторонние плагины и не переноси токены Antigravity или Cursor в OpenCode.
 
 ```sh
 opencode-worker --models
 opencode-worker -C /abs/project --advisor -f /tmp/question.md
 opencode-worker -C /abs/project --read-only --add-dir /abs/evidence --family neon --timeout 0 -f /tmp/review.md
+opencode-worker -C /abs/project --read-only --model opencode-go/qwen4-max --timeout 0 -f /tmp/review.md
 opencode-worker -C /abs/worktrees/task --family hydrogen --timeout 0 -f /tmp/task.md
 opencode-worker -C /abs/project --session SESSION_ID --model google-ai-plan/gemini-4-neon "Уточни вывод"
 ```

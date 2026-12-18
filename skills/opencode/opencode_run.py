@@ -479,7 +479,12 @@ def main(argv: list[str] | None = None) -> int:
             print("Connect via: opencode  -> /connect -> Google AI Ultra plan (or 'opencode auth login')")
         else:
             print("\nModel list unavailable. Check that 'opencode' is installed and reachable.")
-        other_models = [m for m in models if m not in google_models]
+        go_models = [m for m in models if m.startswith("opencode-go/")]
+        other_models = [m for m in models if m not in google_models and m not in go_models]
+        if go_models:
+            print("\nOpenCode Go models:")
+            for slug in go_models:
+                print(f"  {slug}")
         if other_models:
             print("\nOther models:")
             for slug in other_models:

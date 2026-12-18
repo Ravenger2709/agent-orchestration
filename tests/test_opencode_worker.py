@@ -118,6 +118,7 @@ class OpencodeWrapperCliTest(unittest.TestCase):
             "args = sys.argv[1:]\n"
             "if args and args[0] == 'models':\n"
             "    print('opencode/big-pickle')\n"
+            "    print('opencode-go/qwen4-max')\n"
             "    if not os.environ.get('OC_NO_GOOGLE'):\n"
             "        print('google-ai-ultra/gemini-4-neon')\n"
             "        print('google-ai-ultra/gemini-4-hydrogen')\n"
@@ -172,6 +173,8 @@ class OpencodeWrapperCliTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("selected: google-ai-ultra/gemini-4-hydrogen#xhigh", res.stdout)
         self.assertIn("google-ai-ultra/gemini-4-neon", res.stdout)
+        self.assertIn("OpenCode Go models:", res.stdout)
+        self.assertIn("opencode-go/qwen4-max", res.stdout)
 
         bad_variant = self.run_worker("--models", "--family", "carbon", "--effort", "xhigh")
         self.assertEqual(bad_variant.returncode, 2)
