@@ -100,6 +100,12 @@ DISABLED_FEATURES = (
     "multi_agent", "goals", "hooks", "tool_suggest", "in_app_browser", "skill_search", "sleep_tool",
 )  # fmt: skip
 CONTEXT = ("model_context_window=750000", "model_auto_compact_token_limit=700000")
+MCP_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+ALLOWED_MCP_KEYS = frozenset({
+    "command", "args", "disabled_tools", "enabled_tools", "env",
+    "startup_timeout_sec", "tool_timeout_sec", "default_tools_approval_mode",
+})
+MCP_APPROVAL_MODES = frozenset({"auto", "prompt", "writes", "approve"})
 
 FRONT_EXT = {".tsx", ".jsx", ".vue", ".svelte", ".astro", ".css", ".scss", ".sass", ".less", ".html", ".htm"}
 FRONT_DIRS = {
@@ -191,8 +197,103 @@ def pick_model(args: argparse.Namespace, parent: dict[str, Any] | None) -> tuple
     return name, args.effort or effort, window
 
 
+def config_path() -> Path:
+    if override := os.environ.get("CODEX_AGENT_CONFIG"):
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "agent-orchestration" / "codex-agent.json"
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def load_allowed_mcp_servers(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Загружает allowlist локальных stdio MCP из codex-agent.json (без remote URL)."""
+    target = path or config_path()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"не прочитать конфиг {target}: {exc}") from None
+    if not isinstance(raw, dict):
+        raise UsageError(f"конфиг {target} должен быть JSON-объектом")
+    servers = raw.get("mcp_servers")
+    if servers is None:
+        return {}
+    if not isinstance(servers, dict):
+        raise UsageError(f"mcp_servers в {target} должен быть объектом")
+
+    validated: dict[str, dict[str, Any]] = {}
+    for name, spec in servers.items():
+        if not isinstance(name, str) or not MCP_SERVER_NAME.fullmatch(name):
+            raise UsageError(f"недопустимое имя MCP-сервера в {target}: {name!r}")
+        if not isinstance(spec, dict):
+            raise UsageError(f"MCP-сервер {name!r} в {target} должен быть объектом")
+        extra = set(spec) - ALLOWED_MCP_KEYS
+        if extra:
+            raise UsageError(f"неразрешённые поля у MCP-сервера {name!r}: {', '.join(sorted(extra))}")
+        command = spec.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise UsageError(f"MCP-сервер {name!r} в {target} требует непустой command")
+        clean: dict[str, Any] = {"command": command}
+        for list_key in ("args", "disabled_tools", "enabled_tools"):
+            if list_key in spec:
+                if not _is_str_list(spec[list_key]):
+                    raise UsageError(f"{list_key} у MCP-сервера {name!r} должен быть списком строк")
+                clean[list_key] = list(spec[list_key])
+        if "env" in spec:
+            env_map = spec["env"]
+            if not isinstance(env_map, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env_map.items()):
+                raise UsageError(f"env у MCP-сервера {name!r} должен быть словарём строк")
+            clean["env"] = dict(env_map)
+        for num_key in ("startup_timeout_sec", "tool_timeout_sec"):
+            if num_key in spec:
+                val = spec[num_key]
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+                    raise UsageError(f"{num_key} у MCP-сервера {name!r} должен быть положительным числом")
+                clean[num_key] = val
+        if "default_tools_approval_mode" in spec:
+            mode_val = spec["default_tools_approval_mode"]
+            if mode_val not in MCP_APPROVAL_MODES:
+                allowed = ", ".join(sorted(MCP_APPROVAL_MODES))
+                raise UsageError(f"default_tools_approval_mode у MCP-сервера {name!r} должен быть одним из: {allowed}")
+            clean["default_tools_approval_mode"] = mode_val
+        validated[name] = clean
+    return validated
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        items = [f"{json.dumps(str(k), ensure_ascii=False)}={_toml_value(v)}" for k, v in value.items()]
+        return "{" + ", ".join(items) + "}"
+    raise ValueError(f"unsupported TOML value type: {type(value).__name__}")
+
+
+def mcp_config_arg(mcp_servers: dict[str, dict[str, Any]]) -> str:
+    if not mcp_servers:
+        return "mcp_servers={}"
+    return f"mcp_servers={_toml_value(mcp_servers)}"
+
+
 def codex_command(
-    workdir: Path, answer: Path, thread: str | None, model: tuple[str, str, int | None], speed: str, mode: str
+    workdir: Path,
+    answer: Path,
+    thread: str | None,
+    model: tuple[str, str, int | None],
+    speed: str,
+    mode: str,
+    mcp_servers: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     # `exec resume` принимает конфигурацию песочницы через -c, а рабочую папку получает через cwd.
     name, effort, window = model
@@ -204,7 +305,7 @@ def codex_command(
         "-c", "sandbox_workspace_write.network_access=false",
         "-c", 'approval_policy="never"',
         "-c", 'web_search="disabled"',
-        "-c", "mcp_servers={}",
+        "-c", mcp_config_arg(mcp_servers or {}),
         "-m", name, "-c", f'model_reasoning_effort="{effort}"',
     ]
     command += ["-c", f'service_tier="{SERVICE_TIERS[speed]}"']
@@ -622,6 +723,7 @@ def main(argv: list[str]) -> int:
 
     mode = "backend" if args.backend else "explore"
     model = pick_model(args, parent)
+    mcp_servers = load_allowed_mcp_servers()
     thread = parent["thread"] if parent else None
     prompt = build_prompt(mode, workdir, task, resumed=bool(parent))
     run_id = new_run_id(args.name)
@@ -638,7 +740,7 @@ def main(argv: list[str]) -> int:
             raise UsageError(f"не удалось занять свободную папку запуска в {RUNS}")
     folder = RUNS / run_id
     answer = folder / "answer.md"
-    command = codex_command(workdir, answer, thread, model, args.speed, mode)
+    command = codex_command(workdir, answer, thread, model, args.speed, mode, mcp_servers=mcp_servers)
     if args.dry_run:
         print(shlex.join(command))
         print(f"\n--- prompt ({len(prompt)} символов) ---\n{prompt}")

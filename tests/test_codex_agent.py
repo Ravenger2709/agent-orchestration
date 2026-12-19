@@ -95,7 +95,7 @@ def make_env(tmp_path: Path) -> dict[str, str]:
     fake.write_text(FAKE)
     fake.chmod(0o755)
     return {
-        **{k: v for k, v in os.environ.items() if not k.startswith("CODEX_")},
+        **{k: v for k, v in os.environ.items() if not k.startswith("CODEX_") and k != "XDG_CONFIG_HOME"},
         "HOME": str(tmp_path),
         "CODEX_MODELS_CACHE": str(tmp_path / "missing-models.json"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -505,3 +505,50 @@ class CodexAgentTest(unittest.TestCase):
         assert clean_command("/bin/zsh -lc \"python3 -c 'print(1)'\"") == "python3 -c 'print(1)'"
         assert clean_command("/bin/zsh -lc 'ls -la'") == "ls -la"
         assert clean_command("""/bin/zsh -lc 'rg -g '"'"'!.git'"'"' x'""") == "rg -g '!.git' x"
+
+    def test_mcp_allowlist_from_config(self):
+        env = self.env
+        repo = self.repo
+        # Without config, MCP stays disabled.
+        plain = run(env, "-C", str(repo), "--dry-run", "x")
+        assert plain.returncode == 0 and "mcp_servers={}" in plain.stdout
+
+        cfg = self.tmp_path / "codex-agent.json"
+        cfg.write_text(json.dumps({
+            "mcp_servers": {
+                "codebase-memory-mcp": {
+                    "command": "/opt/bin/codebase-memory-mcp",
+                    "disabled_tools": ["delete_project"],
+                    "default_tools_approval_mode": "approve",
+                },
+                "headroom": {
+                    "command": "/opt/bin/headroom",
+                    "args": ["mcp", "serve"],
+                    "startup_timeout_sec": 30,
+                },
+            }
+        }))
+        configured = run({**env, "CODEX_AGENT_CONFIG": str(cfg)}, "-C", str(repo), "--dry-run", "x")
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+        assert "mcp_servers={}" not in configured.stdout
+        assert (
+            '"codebase-memory-mcp"={"command"="/opt/bin/codebase-memory-mcp", "disabled_tools"=["delete_project"], "default_tools_approval_mode"="approve"}'
+            in configured.stdout
+        )
+        assert (
+            '"headroom"={"command"="/opt/bin/headroom", "args"=["mcp", "serve"], "startup_timeout_sec"=30}'
+            in configured.stdout
+        )
+
+        # Remote URLs and non-string args must be rejected cleanly.
+        cfg.write_text(json.dumps({"mcp_servers": {"remote": {"url": "https://example.invalid/mcp"}}}))
+        bad_url = run({**env, "CODEX_AGENT_CONFIG": str(cfg)}, "-C", str(repo), "--dry-run", "x")
+        assert bad_url.returncode == 2 and "неразрешённые поля" in bad_url.stderr
+
+        cfg.write_text(json.dumps({"mcp_servers": {"bad": {"command": "/opt/bin/x", "args": [123]}}}))
+        bad_args = run({**env, "CODEX_AGENT_CONFIG": str(cfg)}, "-C", str(repo), "--dry-run", "x")
+        assert bad_args.returncode == 2 and "списком строк" in bad_args.stderr
+
+        cfg.write_text(json.dumps({"mcp_servers": {"bad": {"command": "/opt/bin/x", "default_tools_approval_mode": "yolo"}}}))
+        bad_mode = run({**env, "CODEX_AGENT_CONFIG": str(cfg)}, "-C", str(repo), "--dry-run", "x")
+        assert bad_mode.returncode == 2 and "default_tools_approval_mode" in bad_mode.stderr
