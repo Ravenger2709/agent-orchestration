@@ -1,6 +1,8 @@
 {
   "auth": "login",
   "sandbox": "enabled",
+  "shell_mode": "allowlist",
+  "allowed_shell": [],
   "trusted_workspaces": [],
   "max_parallel": 2,
   "max_attempts": 2,

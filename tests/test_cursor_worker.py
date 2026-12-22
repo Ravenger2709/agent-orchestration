@@ -672,6 +672,147 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertNotEqual(wrong_speed.returncode, 0)
         self.assertIn("did not confirm", wrong_speed.stderr)
 
+    def test_allow_shell_requires_edit_sandbox_enabled_and_valid_prefixes(self):
+        self.config.write_text(json.dumps({"allowed_shell": ["python3 -m unittest", "git diff"]}))
+
+        # Reject in default read mode.
+        in_read = self.worker("--allow-shell", "Run tests")
+        self.assertNotEqual(in_read.returncode, 0)
+        self.assertIn("only in --mode edit", in_read.stderr)
+
+        # Reject when OS sandbox is disabled via flag or config.
+        in_disabled_flag = self.worker("--mode", "edit", "--sandbox", "disabled", "--allow-shell", "Run tests")
+        self.assertNotEqual(in_disabled_flag.returncode, 0)
+        self.assertIn("sandbox enabled", in_disabled_flag.stderr)
+
+        self.config.write_text(json.dumps({"sandbox": "disabled", "allowed_shell": ["python3 -m unittest"]}))
+        in_disabled_cfg = self.worker("--mode", "edit", "--allow-shell", "Run tests")
+        self.assertNotEqual(in_disabled_cfg.returncode, 0)
+        self.assertIn("sandbox enabled", in_disabled_cfg.stderr)
+
+        # Reject when allowed_shell is empty.
+        self.config.write_text(json.dumps({"sandbox": "enabled", "allowed_shell": []}))
+        empty_list = self.worker("--mode", "edit", "--allow-shell", "Run tests")
+        self.assertNotEqual(empty_list.returncode, 0)
+        self.assertIn("nonempty allowed_shell", empty_list.stderr)
+
+        # Reject unsafe entries in allowed_shell config.
+        for bad_entry in ("*", "sudo", "bash", "curl", "git", "git push", "python3; id", "pytest*"):
+            with self.subTest(bad_entry=bad_entry):
+                self.config.write_text(json.dumps({"allowed_shell": [bad_entry]}))
+                bad = self.worker("--mode", "edit", "--allow-shell", "Run tests")
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("Invalid Cursor worker configuration", bad.stderr)
+        self.assertFalse(self.calls())
+
+        # Valid opt-in run enables only configured prefixes and keeps shell denials + hook checks.
+        self.config.write_text(json.dumps({"sandbox": "enabled", "allowed_shell": ["python3 -m unittest", "git diff"]}))
+        self.options(expect_allow_shell=True, case="shell-tool")
+        ok = self.worker("--mode", "edit", "--allow-shell", "Run tests")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        call = self.calls()[0]
+        allow = call["config"]["permissions"]["allow"]
+        deny = call["config"]["permissions"]["deny"]
+        self.assertIn("Shell(python3 -m unittest)", allow)
+        self.assertIn("Shell(git diff)", allow)
+        self.assertNotIn("Shell(*)", deny)
+        self.assertIn("Shell(git push*)", deny)
+        self.assertIn("Shell(sudo*)", deny)
+        self.assertIn("Mcp(*:*)", deny)
+        self.assertIn("shell_tool_call", call["args"][call["args"].index("--allowed-tools") + 1])
+        run_info = self.runs()[0]
+        self.assertTrue(run_info["allow_shell"])
+        self.assertEqual(run_info["sandbox"], "enabled")
+
+        # Cannot resume an allow_shell run with sandbox disabled.
+        bad_resume = self.worker("--resume", run_info["run_id"], "--sandbox", "disabled", "Continue")
+        self.assertNotEqual(bad_resume.returncode, 0)
+        self.assertIn("sandbox enabled", bad_resume.stderr)
+
+    def test_shell_guard_hook_enforces_sandbox_cwd_and_prefixes(self):
+        import shlex
+        import sys
+        lib = str(ROOT / "skills/team/lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from cursor_worker.runtime import write_guard_plugin
+
+        guard = self.root / "guard-test"
+        other = self.root / "outside"
+        other.mkdir()
+        write_guard_plugin(
+            guard,
+            allow_shell=True,
+            allowed_shell=("python3 -m unittest", "git diff"),
+            workspace=self.project,
+        )
+        hooks = json.loads((guard / "hooks/hooks.json").read_text())["hooks"]
+        command = shlex.split(hooks["beforeShellExecution"][0]["command"])
+
+        def invoke(payload):
+            res = subprocess.run(command, input=json.dumps(payload), text=True, capture_output=True, check=True)
+            return json.loads(res.stdout)
+
+        ws = str(self.project.resolve())
+        self.assertEqual(invoke({"command": "python3 -m unittest discover -s tests", "cwd": ws, "sandbox": True})["permission"], "allow")
+        self.assertEqual(invoke({"command": "git diff --stat", "cwd": ws, "sandbox": True})["permission"], "allow")
+        self.assertEqual(invoke({"command": "python3 -m unittest", "cwd": ws, "sandbox": False})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -m unittest", "cwd": str(other), "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -c 'import os'", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -m unittest; id", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "git push origin main", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -m unittest $(id)", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -m unittest > out", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "python3 -m unittest\nid", "cwd": ws, "sandbox": True})["permission"], "deny")
+
+    def test_sandboxed_shell_mode_matches_codex_inside_os_sandbox(self):
+        import shlex
+        import sys
+        lib = str(ROOT / "skills/team/lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from cursor_worker.runtime import write_guard_plugin
+
+        self.config.write_text(json.dumps({"sandbox": "enabled", "shell_mode": "sandboxed"}))
+        # Still off by default and blocked in read mode / sandbox disabled.
+        self.assertNotEqual(self.worker("--allow-shell", "Run tests").returncode, 0)
+        self.assertNotEqual(self.worker("--mode", "edit", "--sandbox", "disabled", "--allow-shell", "Run tests").returncode, 0)
+        self.config.write_text(json.dumps({"sandbox": "enabled", "shell_mode": "invalid"}))
+        self.assertNotEqual(self.worker("--mode", "edit", "--allow-shell", "Run tests").returncode, 0)
+        self.assertFalse(self.calls())
+
+        self.config.write_text(json.dumps({"sandbox": "enabled", "shell_mode": "sandboxed"}))
+        self.options(expect_allow_shell=True, case="shell-tool")
+        ok = self.worker("--mode", "edit", "--allow-shell", "Build and test")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        call = self.calls()[0]
+        self.assertEqual(call["config"]["sandbox"]["mode"], "enabled")
+        self.assertEqual(call["config"]["sandbox"]["readBoundary"], "system")
+        self.assertIn("Shell(*)", call["config"]["permissions"]["allow"])
+        self.assertIn("Shell(sudo*)", call["config"]["permissions"]["deny"])
+        self.assertIn("Shell(git push*)", call["config"]["permissions"]["deny"])
+        self.assertEqual(self.runs()[0]["shell_mode"], "sandboxed")
+
+        guard = self.root / "guard-sandboxed"
+        other = self.root / "outside-sb"
+        other.mkdir()
+        write_guard_plugin(guard, allow_shell=True, shell_mode="sandboxed", workspace=self.project)
+        hooks = json.loads((guard / "hooks/hooks.json").read_text())["hooks"]
+        command = shlex.split(hooks["beforeShellExecution"][0]["command"])
+
+        def invoke(payload):
+            res = subprocess.run(command, input=json.dumps(payload), text=True, capture_output=True, check=True)
+            return json.loads(res.stdout)
+
+        ws = str(self.project.resolve())
+        self.assertEqual(invoke({"command": "dotnet build && dotnet test", "cwd": ws, "sandbox": True})["permission"], "allow")
+        self.assertEqual(invoke({"command": "rg curl src | head -n 20", "cwd": ws, "sandbox": True})["permission"], "allow")
+        self.assertEqual(invoke({"command": "dotnet test", "cwd": ws, "sandbox": False})["permission"], "deny")
+        self.assertEqual(invoke({"command": "dotnet test", "cwd": str(other), "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "FOO=1 sudo ls", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "echo ok && git push origin main", "cwd": ws, "sandbox": True})["permission"], "deny")
+        self.assertEqual(invoke({"command": "ls | curl https://example.com", "cwd": ws, "sandbox": True})["permission"], "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

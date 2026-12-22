@@ -6,6 +6,7 @@ import json
 import os
 import re
 import selectors
+import shlex
 import signal
 import stat
 import subprocess
@@ -59,6 +60,42 @@ POLICY = {
                 "networkAllowlist": [], "readBoundary": "workspace"},
 }
 DENIES = ("Shell(*)", "Mcp(*:*)", "WebFetch(*)")
+SHELL_MODES = ("allowlist", "sandboxed")
+SHELL_DENIES = (
+    "Mcp(*:*)",
+    "WebFetch(*)",
+    "Shell(sudo*)",
+    "Shell(su*)",
+    "Shell(doas*)",
+    "Shell(git push*)",
+    "Shell(git merge*)",
+    "Shell(git rebase*)",
+    "Shell(git reset*)",
+    "Shell(git clean*)",
+    "Shell(git remote*)",
+    "Shell(git config*)",
+    "Shell(curl*)",
+    "Shell(wget*)",
+    "Shell(ssh*)",
+    "Shell(scp*)",
+    "Shell(rsync*)",
+)
+SHELL_META = frozenset(";&|`$<>()\n\r\0")
+SHELL_FORBIDDEN_HEADS = frozenset({
+    "sudo", "su", "doas", "sh", "bash", "zsh", "dash", "fish", "env", "eval", "exec", "xargs",
+    "ssh", "scp", "rsync", "curl", "wget", "nc", "netcat", "socat",
+    "rm", "dd", "mkfs", "shutdown", "reboot", "chmod", "chown",
+})
+SHELL_FORBIDDEN_HEADS_SANDBOXED = frozenset({
+    "sudo", "su", "doas", "ssh", "scp", "rsync", "curl", "wget", "nc", "netcat", "socat",
+})
+SHELL_FORBIDDEN_GIT = frozenset({
+    "push", "merge", "rebase", "reset", "clean", "remote", "config",
+    "checkout", "switch", "branch", "tag", "fetch", "pull",
+})
+SHELL_FORBIDDEN_GIT_SANDBOXED = frozenset({
+    "push", "merge", "rebase", "reset", "clean", "remote", "config",
+})
 PROTECTED = (
     ".git", ".git/**", "**/.git", "**/.git/**", ".cursor/**", "**/.cursor/**",
     ".env*", "**/.env*", "**/*.key", "**/*.pem", "**/*.p12", ".ssh/**", "**/.ssh/**",
@@ -150,7 +187,32 @@ def cursor_api_key(credential):
     return key
 
 
-def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled"):
+def validate_shell_prefix(entry):
+    if (not isinstance(entry, str) or not 1 <= len(entry) <= 120
+            or entry != entry.strip()
+            or any(ch in SHELL_META or ch in "*?" for ch in entry)
+            or CONTROL.search(entry)):
+        raise ValueError("Invalid shell command prefix.")
+    tokens = shlex.split(entry, posix=True)
+    if not tokens:
+        raise ValueError("Empty shell command prefix.")
+    head = Path(tokens[0]).name.lower()
+    if head in SHELL_FORBIDDEN_HEADS:
+        raise ValueError(f"Disallowed shell command prefix: {head}")
+    if head == "git" and (len(tokens) < 2 or tokens[1].lower() in SHELL_FORBIDDEN_GIT):
+        raise ValueError("Git shell prefixes must name a safe read-only subcommand.")
+    return tuple(tokens)
+
+
+def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled",
+              allow_shell=False, shell_mode="allowlist", allowed_shell=()):
+    if shell_mode not in SHELL_MODES:
+        raise WorkerError("Invalid shell_mode configuration.")
+    if allow_shell and (sandbox != "enabled" or mode != "edit"
+                        or (shell_mode == "allowlist" and not allowed_shell)):
+        raise WorkerError(
+            "Sandboxed shell requires sandbox=enabled, mode=edit, and either shell_mode=sandboxed or a nonempty allowed_shell list."
+        )
     # Keep the effective billing team and all user denials. Isolate writable
     # model preferences and ignore any permission grants from workspace config.
     native = Path(os.environ.get("CURSOR_CONFIG_DIR") or (
@@ -178,7 +240,8 @@ def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled"):
     credential = user_config_dir().resolve() / "cursor-api-key"
     if auth_source == "env":
         env["CURSOR_API_KEY"] = cursor_api_key(credential)
-    deny = [*DENIES, *original_denials, f"Read({credential})", f"Write({credential})"]
+    denies = SHELL_DENIES if allow_shell else DENIES
+    deny = [*denies, *original_denials, f"Read({credential})", f"Write({credential})"]
     for pattern in PROTECTED:
         deny.extend((f"Read({pattern})", f"Write({pattern})"))
     if mode == "read":
@@ -192,9 +255,20 @@ def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled"):
     allow = ["Read(**)"]
     if mode == "edit":
         allow.append("Write(**)")
+    if allow_shell:
+        if shell_mode == "sandboxed":
+            allow.append("Shell(*)")
+        else:
+            allow.extend(f"Shell({prefix})" for prefix in allowed_shell)
+    sandbox_policy = {**POLICY["sandbox"], "mode": sandbox}
+    if allow_shell:
+        # On modern Ubuntu distributions (e.g. 26.04 with Rust coreutils), readBoundary=workspace
+        # rejects /usr/bin/bash and /usr/bin/python3. Match Codex workspace-write read semantics
+        # while keeping kernel write-boundary and network=deny active.
+        sandbox_policy["readBoundary"] = "system"
     policy = {
         **POLICY,
-        "sandbox": {**POLICY["sandbox"], "mode": sandbox},
+        "sandbox": sandbox_policy,
         "permissions": {"allow": allow, "deny": deny},
     }
     if team_scope:
@@ -203,16 +277,124 @@ def child_env(config, data, mode, workspace, auth_source, *, sandbox="enabled"):
     return env
 
 
-def write_guard_plugin(path):
+SHELL_HOOK_SCRIPT = """import json
+import re
+import shlex
+import sys
+from pathlib import Path
+
+SHELL_MODE = {shell_mode}
+ALLOWED_PREFIXES = {prefixes}
+WORKSPACE = Path({workspace}).resolve()
+FORBIDDEN_CHARS = frozenset(";&|`$<>()\\n\\r\\0")
+FORBIDDEN_HEADS = frozenset({forbidden_heads})
+FORBIDDEN_GIT = frozenset({forbidden_git})
+SEGMENT_SPLIT = re.compile(r"(?:&&|\\|\\||[;|\\n])")
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def deny(reason):
+    print(json.dumps({{"permission": "deny", "user_message": reason, "agent_message": reason}}))
+    return 0
+
+
+def check_sandboxed(command):
+    for segment in SEGMENT_SPLIT.split(command):
+        seg = segment.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg, posix=True)
+        except ValueError:
+            return deny("Shell command could not be parsed safely.")
+        idx = 0
+        while idx < len(tokens) and ENV_ASSIGN.match(tokens[idx]):
+            idx += 1
+        if idx >= len(tokens):
+            continue
+        head = Path(tokens[idx]).name.lower()
+        if head in FORBIDDEN_HEADS:
+            return deny(f"Disallowed shell command in worker: {{head}}.")
+        if head == "git" and idx + 1 < len(tokens) and tokens[idx + 1].lower() in FORBIDDEN_GIT:
+            return deny(f"Disallowed git subcommand in worker: {{tokens[idx + 1]}}.")
+    print(json.dumps({{"permission": "allow"}}))
+    return 0
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        return deny("Invalid shell hook payload.")
+    if not isinstance(payload, dict):
+        return deny("Invalid shell hook payload.")
+    if payload.get("sandbox") is not True:
+        return deny("Shell execution requires an active OS sandbox.")
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        try:
+            resolved_cwd = Path(cwd).expanduser().resolve()
+        except OSError:
+            return deny("Invalid shell working directory.")
+        if not resolved_cwd.is_relative_to(WORKSPACE):
+            return deny("Shell working directory must be inside the workspace.")
+    command = payload.get("command")
+    if not isinstance(command, str) or not command.strip() or len(command) > 8192 or "\\0" in command:
+        return deny("Shell command is empty, too long, or contains NUL.")
+    if SHELL_MODE == "sandboxed":
+        return check_sandboxed(command)
+    if any(ch in FORBIDDEN_CHARS for ch in command):
+        return deny("Shell command contains forbidden metacharacters.")
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return deny("Shell command could not be parsed safely.")
+    if not tokens:
+        return deny("Shell command is empty.")
+    if any(tokens[:len(prefix)] == prefix for prefix in ALLOWED_PREFIXES):
+        print(json.dumps({{"permission": "allow"}}))
+        return 0
+    return deny("Shell command is not in the worker allowed_shell list.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
+
+def write_guard_plugin(path, *, allow_shell=False, shell_mode="allowlist", allowed_shell=(), workspace=None):
     manifest = path / ".cursor-plugin"
     hooks = path / "hooks"
     manifest.mkdir(mode=0o700, parents=True)
     hooks.mkdir(mode=0o700)
     write_json(manifest / "plugin.json", {"name": "orchestration-worker-guard"})
     deny = {"command": """printf '%s' '{"permission":"deny"}'""", "failClosed": True}
+    hook_map = {name: [deny] for name in ("subagentStart", "beforeShellExecution", "beforeMCPExecution")}
+    if allow_shell:
+        if shell_mode not in SHELL_MODES:
+            raise WorkerError("Invalid shell_mode configuration.")
+        if workspace is None or (shell_mode == "allowlist" and not allowed_shell):
+            raise WorkerError(
+                "Sandboxed shell guard requires a workspace and either shell_mode=sandboxed or nonempty allowed_shell."
+            )
+        parsed = [list(validate_shell_prefix(entry)) for entry in allowed_shell] if shell_mode == "allowlist" else []
+        script = hooks / "check_shell.py"
+        content = SHELL_HOOK_SCRIPT.format(
+            shell_mode=json.dumps(shell_mode),
+            prefixes=json.dumps(parsed),
+            workspace=json.dumps(str(workspace.resolve())),
+            forbidden_heads=json.dumps(sorted(SHELL_FORBIDDEN_HEADS_SANDBOXED)),
+            forbidden_git=json.dumps(sorted(SHELL_FORBIDDEN_GIT_SANDBOXED)),
+        )
+        with os.fdopen(private_open(script, os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w") as stream:
+            stream.write(content)
+        hook_map["beforeShellExecution"] = [{
+            "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}",
+            "failClosed": True,
+        }]
     write_json(hooks / "hooks.json", {
         "version": 1,
-        "hooks": {name: [deny] for name in ("subagentStart", "beforeShellExecution", "beforeMCPExecution")},
+        "hooks": hook_map,
     })
 
 
@@ -308,13 +490,14 @@ class StopRun(Exception):
 
 class Status:
     def __init__(self, log, expected_model, mode, allowed_names, expected_session=None, *,
-                 auth_source="login", requested_context=None):
+                 auth_source="login", requested_context=None, allow_shell=False):
         self.log = log
         self.expected_model = expected_model
         self.expected_auth = auth_source
         self.requested_context = requested_context
         self.allowed_names = frozenset(allowed_names)
-        self.allowed_tools = EDIT_LABELS if mode == "edit" else READ_LABELS
+        base_tools = EDIT_LABELS if mode == "edit" else READ_LABELS
+        self.allowed_tools = (base_tools | {"shell"}) if (allow_shell and mode == "edit") else base_tools
         self.expected_session = expected_session
         self.session = None
         self.model = None

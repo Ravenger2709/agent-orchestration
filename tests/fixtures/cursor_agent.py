@@ -48,7 +48,11 @@ def main(args):
     assert "--api-key" not in args
     assert not set(args).intersection({"--force", "--yolo", "--approve-mcps", "--exclude-workspace-context"})
     assert {"--disable-project-configs", "--disable-auto-update"}.issubset(args)
-    assert "Shell(*)" in config["permissions"]["deny"]
+    expect_allow_shell = options.get("expect_allow_shell", False) and args[-1:] != ["models"]
+    if expect_allow_shell:
+        assert "Shell(*)" not in config["permissions"]["deny"]
+    else:
+        assert "Shell(*)" in config["permissions"]["deny"]
     if args[-1:] == ["models"]:
         assert "--trust" not in args
         if options.get("case") == "auth":
@@ -67,6 +71,15 @@ def main(args):
     hooks = json.loads((guard / "hooks/hooks.json").read_text())["hooks"]
     assert hooks["subagentStart"][0]["failClosed"]
     assert '"permission":"deny"' in hooks["subagentStart"][0]["command"]
+    assert hooks["beforeMCPExecution"][0]["failClosed"]
+    assert '"permission":"deny"' in hooks["beforeMCPExecution"][0]["command"]
+    assert hooks["beforeShellExecution"][0]["failClosed"]
+    if expect_allow_shell:
+        assert "check_shell.py" in hooks["beforeShellExecution"][0]["command"]
+        script = guard / "hooks/check_shell.py"
+        assert script.is_file()
+    else:
+        assert '"permission":"deny"' in hooks["beforeShellExecution"][0]["command"]
     prompt = sys.stdin.read()
     task_case = options.get("case", "success")
     proof = re.search(r"WORKER_STATUS ([a-f0-9]+) COMPLETE", prompt)[1]
@@ -119,7 +132,7 @@ time.sleep(30)
     if task_case == "slow":
         time.sleep(1.3)
 
-    tool = "shellToolCall" if task_case == "wrong-tool" else "readToolCall"
+    tool = "shellToolCall" if task_case in ("wrong-tool", "shell-tool") else "readToolCall"
     for state in ("started", "completed"):
         send("tool_call", state, tool_call={tool: {"args": {"path": SECRET},
                                                    "result": {"content": SECRET}}})
