@@ -106,7 +106,7 @@ CURSOR_DATA_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent-orchestration/curso
 
 Единая пользовательская конфигурация находится в `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-worker.json`. `CURSOR_WORKER_CONFIG` переопределяет путь. Возьми за основу [файл профилей](skills/team/cursor-worker.json). Переопределённый профиль задаёт `base` для поколения или `model` для точного ID и необязательные `effort`, `speed` (Standard), `context`. Остальные семейства наследуют встроенные настройки. `--effort`, `--speed` и `--context` сопоставляются с доступными вариантами каталога. Для Fast нужен явный `--speed fast`. Увеличенный контекст требует явного выбора размера в профиле или запуске. Auto и Max Mode заблокированы.
 
-`--role` принимает `architect`, `developer`, `researcher`, `reviewer`, `tester`. Режим по умолчанию `read` включает нативный Ask. Для записи требуется `--mode edit`. `-C` задаёт рабочий каталог, `-f` принимает UTF-8 файл задачи, `--timeout` задаёт секунды. По умолчанию `max_parallel=2`, `timeout=900`, `catalog_timeout=30`, `max_attempts=2`. `--attempts` ограничивает повтор локальной ошибки запуска процесса и по умолчанию равен 1. После запуска модели повторов нет.
+`--role` принимает `architect`, `developer`, `researcher`, `reviewer`, `tester`. Режим по умолчанию `read` включает нативный Ask. Для записи требуется `--mode edit`. `-C` задаёт рабочий каталог, `-f` принимает UTF-8 файл задачи, `--timeout` задаёт секунды. По умолчанию `max_parallel=5`, `timeout=900`, `catalog_timeout=30`, `max_attempts=2`. `--attempts` ограничивает повтор локальной ошибки запуска процесса и по умолчанию равен 1. После запуска модели повторов нет.
 
 ## Ручная команда, продолжение и проверка
 

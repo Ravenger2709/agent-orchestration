@@ -106,7 +106,7 @@ Availability depends on the plan, team, region and CLI version. [Cursor models a
 
 The user configuration is `${XDG_CONFIG_HOME:-$HOME/.config}/agent-orchestration/cursor-worker.json`. Set `CURSOR_WORKER_CONFIG` to override the location. Start with the [profile file](skills/team/cursor-worker.json). Each overridden family defines a `base` generation or exact `model` and optional `effort`, `speed` (Standard) and `context`. Other families inherit bundled profiles. The wrapper matches `--effort`, `--speed` and `--context` to advertised variants. Fast requires an explicit `--speed fast`. Choose a context size explicitly in the profile or command to request an extended context. Auto and Max Mode are blocked.
 
-Set `--role` to `architect`, `developer`, `researcher`, `reviewer` or `tester`. The default `read` mode uses native Ask. Use `--mode edit` to enable file edits. `-C` sets the working directory, `-f` accepts a UTF-8 task file, and `--timeout` sets a deadline in seconds. Defaults are `max_parallel=2`, `timeout=900`, `catalog_timeout=30` and `max_attempts=2`. `--attempts` defaults to 1 and limits retries for local process spawn failures. A dispatched model request is never retried by the wrapper.
+Set `--role` to `architect`, `developer`, `researcher`, `reviewer` or `tester`. The default `read` mode uses native Ask. Use `--mode edit` to enable file edits. `-C` sets the working directory, `-f` accepts a UTF-8 task file, and `--timeout` sets a deadline in seconds. Defaults are `max_parallel=5`, `timeout=900`, `catalog_timeout=30` and `max_attempts=2`. `--attempts` defaults to 1 and limits retries for local process spawn failures. A dispatched model request is never retried by the wrapper.
 
 ## Manual teams, resume and verification
 

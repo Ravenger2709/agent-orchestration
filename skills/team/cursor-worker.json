@@ -4,7 +4,7 @@
   "shell_mode": "allowlist",
   "allowed_shell": [],
   "trusted_workspaces": [],
-  "max_parallel": 2,
+  "max_parallel": 5,
   "max_attempts": 2,
   "timeout": 900,
   "catalog_timeout": 30,

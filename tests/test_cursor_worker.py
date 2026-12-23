@@ -269,6 +269,9 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertTrue((self.root / "child-stopped").exists())
 
     def test_parallel_slots_and_worktree_edit_lock(self):
+        defaults = json.loads((ROOT / "skills/team/cursor-worker.json").read_text())
+        self.assertEqual(defaults["max_parallel"], 5)
+        self.config.write_text(json.dumps({"max_parallel": 2}))
         self.options(case="slow")
         (self.project / ".git").mkdir()
         nested = self.project / "nested"
