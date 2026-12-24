@@ -186,8 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, log = tempfile.mkstemp(prefix=time.strftime("cli-%Y%m%d_%H%M%S-"), suffix=".log", dir=log_dir)
         os.close(fd)
+        mode = "plan" if args.advisor else ("accept-edits" if args.read_only else "auto")
         command = [
-            agy_executable(), "--mode", "plan" if args.advisor else "accept-edits", "--sandbox",
+            agy_executable(), "--mode", mode, "--sandbox",
             "--disable-slash-commands", "-p", prompt, "--model", model,
             "--print-timeout", args.timeout, "--log-file", log,
             "--output-format", "stream-json",
